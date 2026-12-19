@@ -306,6 +306,62 @@ describe("cache: review of 4d59997", () => {
     expect(await other.ask("x", again)).toBe(1);
   });
 
+  test("a promise given to an object region is refused and its rejection is handled", async () => {
+    const region = createCache().objects(
+      objectRegion<object, unknown>("loose objects"),
+    );
+    // Who refuses a promise must take its rejection: an unhandled one ends the process.
+    const handlers: string[] = [];
+    const thenable = {
+      // biome-ignore lint/suspicious/noThenProperty: a thenable is what the test is about
+      then(_ok: unknown, fail: unknown) {
+        handlers.push(typeof fail);
+      },
+    };
+    expect(() => region.get({}, () => thenable)).toThrow(
+      "does not keep promises",
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(handlers).toEqual(["function"]);
+  });
+
+  test("value and keep of an answer are read once: what is checked is what is kept and given", async () => {
+    const cache = createCache();
+    const region = cache.answers(R);
+    let reads = 0;
+    const first = await region.ask("x", async () => ({
+      get value() {
+        return ++reads;
+      },
+      keep: true,
+    }));
+    expect(first).toBe(1);
+    expect(reads).toBe(1);
+    expect(await region.ask("x", async () => ({ value: 9, keep: true }))).toBe(
+      1,
+    );
+
+    // A getter that flushes: the flush is before the check, so the answer is not kept.
+    let keeps = 0;
+    expect(
+      await region.ask("y", async () => ({
+        get value() {
+          cache.flush();
+          return 5;
+        },
+        get keep() {
+          keeps++;
+          return true;
+        },
+      })),
+    ).toBe(5);
+    expect(keeps).toBe(1);
+    expect(await region.ask("y", async () => ({ value: 6, keep: true }))).toBe(
+      6,
+    );
+  });
+
   test("a region is of one type: it is not taken as a region of another", () => {
     const cache = createCache();
     // @ts-expect-error a region of numbers is not a region of unknown
@@ -396,6 +452,14 @@ describe("system", () => {
     await expect(
       system()
         .use(() => [1] as unknown as { a: number })
+        .start(),
+    ).rejects.toThrow("an object of ports");
+    // Its destroy is not called with what is not an object: the error is the one above.
+    await expect(
+      system()
+        .use(() => null as unknown as { a: number }, {
+          destroy: (ports) => void ports.a,
+        })
         .start(),
     ).rejects.toThrow("an object of ports");
   });

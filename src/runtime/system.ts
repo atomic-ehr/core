@@ -61,9 +61,6 @@ function builder<C extends object>(steps: readonly Step[]): SystemBuilder<C> {
       try {
         for (const step of steps) {
           const ports = await step.provider(ctx);
-          // What the step opened is closed whatever comes next — also when its ports are refused.
-          const destroy = step.destroy;
-          if (destroy) cleanups.push(() => destroy(ports));
           if (
             ports === null ||
             typeof ports !== "object" ||
@@ -71,6 +68,10 @@ function builder<C extends object>(steps: readonly Step[]): SystemBuilder<C> {
           ) {
             throw new TypeError("system: a step gives an object of ports");
           }
+          // What the step opened is closed whatever comes next — also when a port of it is
+          // refused below. (Not an object: there is nothing to give to its destroy.)
+          const destroy = step.destroy;
+          if (destroy) cleanups.push(() => destroy(ports));
           // Its own names, symbols too; not what every object inherits (`toString`).
           for (const name of Reflect.ownKeys(ports)) {
             if (Object.hasOwn(ctx, name)) {

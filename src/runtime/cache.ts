@@ -139,6 +139,8 @@ class Objects<K extends object, V> implements ObjectRegion<K, V> {
     this.misses++;
     const value = build(key);
     if (isThenable(value)) {
+      // Refused here: its own rejection is not reported a second time.
+      Promise.resolve(value).then(undefined, () => {});
       throw new TypeError(
         `cache region ${this.name}: an object region does not keep promises — use an answer region`,
       );
@@ -227,26 +229,30 @@ class Answers<V> implements AnswerRegion<V> {
     build: () => Promise<Answer<V>>,
   ): Promise<V> {
     const answer = await build();
-    if (
-      answer === null ||
-      typeof answer !== "object" ||
-      typeof answer.keep !== "boolean" ||
-      !("value" in answer)
-    ) {
+    if (answer === null || typeof answer !== "object" || !("value" in answer)) {
       throw new TypeError(
         `cache region ${this.name}: a builder answers { value, keep }`,
       );
     }
-    if (isThenable(answer.value)) {
+    // Read once, before anything is checked: what is checked is what is kept and given,
+    // and a getter that flushes has flushed by the time `stale` is read.
+    const keep = answer.keep;
+    const value = answer.value;
+    if (typeof keep !== "boolean") {
+      throw new TypeError(
+        `cache region ${this.name}: a builder answers { value, keep }`,
+      );
+    }
+    if (isThenable(value)) {
       // A promise kept as an answer would keep its rejection for ever. Its own rejection is
       // not reported a second time.
-      Promise.resolve(answer.value).then(undefined, () => {});
+      Promise.resolve(value).then(undefined, () => {});
       throw new TypeError(
         `cache region ${this.name}: an answer is a value, not a promise — await it in the builder`,
       );
     }
-    if (answer.keep && !flight.stale) this.put(key, answer.value);
-    return answer.value;
+    if (keep && !flight.stale) this.put(key, value);
+    return value;
   }
 
   private put(key: string, value: V): void {
