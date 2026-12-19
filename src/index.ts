@@ -68,8 +68,8 @@ export interface ValidationResult {
  * }
  * ```
  */
-export type ValidatorExtensions<Schema extends ResourceSchema = DefaultSchema> =
-  {};
+// biome-ignore lint/suspicious/noEmptyInterface: an extension point, merged into by declaration
+export interface ValidatorExtensions {}
 
 export interface ValidatorBase<Schema extends ResourceSchema = DefaultSchema>
   extends AtomicService {
@@ -94,7 +94,7 @@ export interface ValidatorBase<Schema extends ResourceSchema = DefaultSchema>
 
 export interface Validator<Schema extends ResourceSchema = DefaultSchema>
   extends ValidatorBase<Schema>,
-    ValidatorExtensions<Schema> {}
+    ValidatorExtensions {}
 
 // ============= TERMINOLOGY =============
 
@@ -144,9 +144,8 @@ export interface CodeValidationResult {
  * }
  * ```
  */
-export type TerminologyExtensions<
-  Schema extends ResourceSchema = DefaultSchema,
-> = {};
+// biome-ignore lint/suspicious/noEmptyInterface: an extension point, merged into by declaration
+export interface TerminologyExtensions {}
 
 export interface TerminologyBase<Schema extends ResourceSchema = DefaultSchema>
   extends AtomicService {
@@ -178,7 +177,7 @@ export interface TerminologyBase<Schema extends ResourceSchema = DefaultSchema>
 
 export interface Terminology<Schema extends ResourceSchema = DefaultSchema>
   extends TerminologyBase<Schema>,
-    TerminologyExtensions<Schema> {}
+    TerminologyExtensions {}
 
 // ============= FHIRPATH =============
 
@@ -216,9 +215,8 @@ export interface ExpressionAnalysis {
  * }
  * ```
  */
-export type FHIRPathEvaluatorExtensions<
-  Schema extends ResourceSchema = DefaultSchema,
-> = {};
+// biome-ignore lint/suspicious/noEmptyInterface: an extension point, merged into by declaration
+export interface FHIRPathEvaluatorExtensions {}
 
 export interface FHIRPathEvaluatorBase<
   Schema extends ResourceSchema = DefaultSchema,
@@ -248,7 +246,7 @@ export interface FHIRPathEvaluatorBase<
 export interface FHIRPathEvaluator<
   Schema extends ResourceSchema = DefaultSchema,
 > extends FHIRPathEvaluatorBase<Schema>,
-    FHIRPathEvaluatorExtensions<Schema> {}
+    FHIRPathEvaluatorExtensions {}
 
 // ============= CANONICAL MANAGER =============
 
@@ -268,9 +266,8 @@ export interface FHIRPathEvaluator<
  * }
  * ```
  */
-export type CanonicalManagerExtensions<
-  Schema extends ResourceSchema = DefaultSchema,
-> = {};
+// biome-ignore lint/suspicious/noEmptyInterface: an extension point, merged into by declaration
+export interface CanonicalManagerExtensions {}
 
 export interface CanonicalManagerBase<
   Schema extends ResourceSchema = DefaultSchema,
@@ -290,7 +287,7 @@ export interface CanonicalManagerBase<
 
 export interface CanonicalManager<Schema extends ResourceSchema = DefaultSchema>
   extends CanonicalManagerBase<Schema>,
-    CanonicalManagerExtensions<Schema> {}
+    CanonicalManagerExtensions {}
 
 // ============= REPOSITORY =============
 
@@ -311,9 +308,8 @@ export interface CanonicalManager<Schema extends ResourceSchema = DefaultSchema>
  * }
  * ```
  */
-export type ResourceRepositoryExtensions<
-  Schema extends ResourceSchema = DefaultSchema,
-> = {};
+// biome-ignore lint/suspicious/noEmptyInterface: an extension point, merged into by declaration
+export interface ResourceRepositoryExtensions {}
 
 export interface ResourceRepositoryBase<
   Schema extends ResourceSchema = DefaultSchema,
@@ -403,7 +399,7 @@ export interface ResourceRepositoryBase<
 export interface ResourceRepository<
   Schema extends ResourceSchema = DefaultSchema,
 > extends ResourceRepositoryBase<Schema>,
-    ResourceRepositoryExtensions<Schema> {}
+    ResourceRepositoryExtensions {}
 
 // ============= AUDIT =============
 
@@ -434,7 +430,8 @@ export interface AuditEvent {
  * }
  * ```
  */
-export type AuditExtensions<Schema extends ResourceSchema = DefaultSchema> = {};
+// biome-ignore lint/suspicious/noEmptyInterface: an extension point, merged into by declaration
+export interface AuditExtensions {}
 
 export interface AuditBase<Schema extends ResourceSchema = DefaultSchema>
   extends AtomicService {
@@ -448,7 +445,7 @@ export interface AuditBase<Schema extends ResourceSchema = DefaultSchema>
 
 export interface Audit<Schema extends ResourceSchema = DefaultSchema>
   extends AuditBase<Schema>,
-    AuditExtensions<Schema> {}
+    AuditExtensions {}
 
 // ============= LOGGER =============
 
@@ -476,7 +473,8 @@ export interface LogEntry {
  * }
  * ```
  */
-export type LoggerExtensions = {};
+// biome-ignore lint/suspicious/noEmptyInterface: an extension point, merged into by declaration
+export interface LoggerExtensions {}
 
 export interface LoggerBase extends AtomicService {
   /**
@@ -512,22 +510,21 @@ export interface AtomicServicesBase<
  * @example
  * ```ts
  * declare module '@atomic-ehr/core' {
- *   interface AtomicServicesExtensions<MySchema> {
+ *   interface AtomicServicesExtensions {
  *     analytics: AnalyticsService;
  *   }
  * }
  * ```
  */
-export type AtomicServicesExtensions<
-  Schema extends ResourceSchema = DefaultSchema,
-> = {};
+// biome-ignore lint/suspicious/noEmptyInterface: an extension point, merged into by declaration
+export interface AtomicServicesExtensions {}
 
 /**
  * Combined services interface exposed by Atomic context
  */
 export interface AtomicServices<Schema extends ResourceSchema = DefaultSchema>
   extends AtomicServicesBase<Schema>,
-    AtomicServicesExtensions<Schema> {}
+    AtomicServicesExtensions {}
 
 // ============= ATOMIC CONTEXT =============
 
@@ -541,7 +538,7 @@ export interface AtomicServices<Schema extends ResourceSchema = DefaultSchema>
  * ```ts
  * // Extend with custom properties:
  * declare module '@atomic-ehr/core' {
- *   interface AtomicContextExtensions<MySchema> {
+ *   interface AtomicContextExtensions {
  *     tenant: { id: string; name: string };
  *     user?: User;
  *     requestId: string;
@@ -549,9 +546,8 @@ export interface AtomicServices<Schema extends ResourceSchema = DefaultSchema>
  * }
  * ```
  */
-export type AtomicContextExtensions<
-  Schema extends ResourceSchema = DefaultSchema,
-> = {};
+// biome-ignore lint/suspicious/noEmptyInterface: an extension point, merged into by declaration
+export interface AtomicContextExtensions {}
 
 export interface AtomicContextBase<
   Schema extends ResourceSchema = DefaultSchema,
@@ -559,7 +555,7 @@ export interface AtomicContextBase<
 
 export interface AtomicContext<Schema extends ResourceSchema = DefaultSchema>
   extends AtomicContextBase<Schema>,
-    AtomicContextExtensions<Schema> {}
+    AtomicContextExtensions {}
 
 // ============= PLUGIN HELPERS =============
 

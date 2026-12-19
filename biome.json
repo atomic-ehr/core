@@ -19,7 +19,7 @@
       "complexity": {
         "noStaticOnlyClass": "off"
       },
-w      "suspicious": {
+      "suspicious": {
         "noExplicitAny": "off"
       }
     }

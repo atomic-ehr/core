@@ -1,12 +1,11 @@
 {
   "lockfileVersion": 1,
+  "configVersion": 0,
   "workspaces": {
     "": {
       "name": "@atomic-ehr/core",
-      "dependencies": {
-        "@biomejs/biome": "^2.2.5",
-      },
       "devDependencies": {
+        "@biomejs/biome": "^2.2.5",
         "@types/bun": "latest",
         "tsup": "^8.5.0",
       },

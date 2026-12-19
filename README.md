@@ -2,6 +2,29 @@
 
 Core interfaces and types for building modular FHIR-based healthcare systems with Atomic EHR.
 
+## Runtime: the shared context (`@atomic-ehr/core/runtime`)
+
+The entry the Atomic libraries (fhir-canonical-manager, fhirschema, fhirpath) are meant to depend on instead of
+on one another: the **ports** of a context, its **cache**, and two functions that build it. No HTTP, no hooks,
+no dependencies. See [docs/runtime.md](docs/runtime.md).
+
+```ts
+import { answerRegion, createCache, type Ctx, derive, system } from "@atomic-ehr/core/runtime";
+
+// A library names the slice of the context it needs — and nothing else.
+async function translate(ctx: Ctx<"fcm", "cache">, url: string) { /* … */ }
+
+// An application builds the context step by step; the order is checked by the compiler.
+const { ctx, destroy } = await system()
+  .use(() => ({ cache: createCache() }))
+  .use((c) => ({ fcm: createCanonicalManager({ packages, cache: c.cache }) }))
+  .use((c) => ({ fhirschema: createSchemas(c) }))
+  .start();
+
+// One run (a validation, a request) is a context of its own over it.
+const run = derive(ctx, { run: { failures: [] } });
+```
+
 ## Overview
 
 This package provides the foundational interfaces and types for creating a modular, service-oriented FHIR implementation. It defines core contracts for various healthcare data management concerns including resource storage, validation, terminology services, and more.

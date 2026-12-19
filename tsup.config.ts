@@ -1,7 +1,7 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  entry: { index: "src/index.ts", "runtime/index": "src/runtime/index.ts" },
   format: ["esm"],
   dts: true,
   clean: true,

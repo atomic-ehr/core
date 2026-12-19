@@ -1,7 +1,7 @@
 {
   "name": "@atomic-ehr/core",
   "version": "0.0.2",
-  "description": "Core utilities for Atomic EHR",
+  "description": "The context the Atomic EHR libraries share: ports, cache, system",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime/index.d.ts",
+      "import": "./dist/runtime/index.js"
     }
   },
   "files": [
@@ -21,7 +25,8 @@
     "typecheck": "bunx tsc --noEmit",
     "build": "tsup",
     "prepublishOnly": "bun run build",
-    "check": "biome check --write"
+    "check": "biome check --write",
+    "lint": "biome check src/runtime test/runtime.test.ts test/extensions.test.ts"
   },
   "repository": {
     "type": "git",
@@ -41,12 +46,10 @@
   "homepage": "https://github.com/atomic-ehr/core#readme",
   "devDependencies": {
     "@types/bun": "latest",
-    "tsup": "^8.5.0"
+    "tsup": "^8.5.0",
+    "@biomejs/biome": "^2.2.5"
   },
   "peerDependencies": {
     "typescript": "^5"
-  },
-  "dependencies": {
-    "@biomejs/biome": "^2.2.5"
   }
 }
