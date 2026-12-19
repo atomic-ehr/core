@@ -24,11 +24,17 @@ export interface CanonicalEntry {
   url?: string;
   version?: string;
   package?: PackageId;
+  /** Of a StructureDefinition: `resource`, `complex-type`, `primitive-type`, `logical`. */
+  kind?: string;
+  /** Of a StructureDefinition: the type it defines or constrains. */
+  type?: string;
 }
 
 export interface CanonicalOptions {
   /** The version the reference names (`url|version`). */
   version?: string;
+  /** Only in the package of this name. */
+  package?: string;
   /** Where the reference is written: its package chooses between definitions of one url. */
   sourceContext?: { package?: PackageId };
 }
@@ -45,6 +51,17 @@ export interface Canonicals {
   ): Promise<CanonicalEntry>;
   /** The resource of that entry — read from where it was found, not looked up again. */
   read(entry: CanonicalEntry): Promise<unknown>;
+  /**
+   * Optional: the entries that are there — never installs, never asks a catalog. For who
+   * lists (the types of a version, the definitions of a package), not for who validates.
+   */
+  searchEntries?(params: {
+    kind?: string;
+    url?: string;
+    type?: string;
+    version?: string;
+    package?: PackageId;
+  }): Promise<CanonicalEntry[]>;
 }
 
 /** A definition as a schema, or `undefined` when there is none. A throw is an error. */
@@ -58,13 +75,38 @@ export interface FHIRPathNode {
   path?: string;
 }
 
+/** What `resolve()` of an expression asks for when the target is not in the resource itself. */
+export interface ResolveReferenceRequest {
+  reference?: string;
+  identifier?: unknown;
+  item: unknown;
+  resource: unknown;
+  rootResource: unknown;
+}
+
+export type ResolveReference = (
+  request: ResolveReferenceRequest,
+) => unknown | Promise<unknown>;
+
+/**
+ * What belongs to one call, not to the engine: an engine is built once for a context and
+ * must not keep the sources of the first run that used it.
+ */
+export interface FHIRPathCall<S = unknown> {
+  /** Where `resolve()` finds a target for this call (the Bundles around, the caller's store). */
+  resolveReference?: ResolveReference;
+  /** The schemas of this call — a run's own lookup, which notes its first error. Default: the engine's. */
+  schemas?: Schemas<S>;
+}
+
 /** The result is the FHIRPath collection, as an array. */
-export interface FHIRPath {
+export interface FHIRPath<S = unknown> {
   evaluate(
     expression: string,
     root: unknown,
     variables?: Record<string, unknown>,
     node?: FHIRPathNode,
+    call?: FHIRPathCall<S>,
   ): unknown[] | Promise<unknown[]>;
 }
 
@@ -88,14 +130,15 @@ export interface CodeRequest {
   /** A code, a Coding or a CodeableConcept. */
   value: unknown;
   type?: string;
-  strength: string;
+  /** Of the binding, when the caller has one. An engine must not need it to answer. */
+  strength?: string;
 }
 
 export interface Terminology {
   validateCode(
     valueSet: string | undefined,
     value: unknown,
-    binding: { type?: string; strength: string },
+    binding: { type?: string; strength?: string },
   ): TerminologyResult | Promise<TerminologyResult>;
   /** Every distinct question at once, answers in the order of the requests. */
   validateCodes?(
@@ -108,7 +151,7 @@ export interface Ports<S = unknown> {
   cache: Cache;
   fcm: Canonicals;
   fhirschema: Schemas<S>;
-  fhirpath: FHIRPath;
+  fhirpath: FHIRPath<S>;
   terminology: Terminology;
 }
 

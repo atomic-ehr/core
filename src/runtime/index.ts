@@ -11,6 +11,7 @@ export type {
   NotPromise,
   ObjectRegion,
   ObjectRegionDef,
+  RegionDef,
   RegionStats,
 } from "./cache.js";
 export { answerRegion, createCache, objectRegion } from "./cache.js";
@@ -21,9 +22,12 @@ export type {
   CodeRequest,
   Ctx,
   FHIRPath,
+  FHIRPathCall,
   FHIRPathNode,
   PackageId,
   Ports,
+  ResolveReference,
+  ResolveReferenceRequest,
   Schemas,
   Terminology,
   TerminologyResult,

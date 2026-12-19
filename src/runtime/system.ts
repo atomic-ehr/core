@@ -37,7 +37,7 @@ interface Step {
 
 async function close(cleanups: Array<() => void | Promise<void>>) {
   const errors: unknown[] = [];
-  for (const cleanup of cleanups.reverse()) {
+  for (const cleanup of [...cleanups].reverse()) {
     try {
       await cleanup();
     } catch (error) {
@@ -56,24 +56,32 @@ function builder<C extends object>(steps: readonly Step[]): SystemBuilder<C> {
       ]);
     },
     async start(): Promise<Started<C>> {
-      let ctx: Record<string, unknown> = Object.freeze({});
+      let ctx: Record<PropertyKey, unknown> = Object.freeze({});
       const cleanups: Array<() => void | Promise<void>> = [];
       try {
         for (const step of steps) {
           const ports = await step.provider(ctx);
-          if (ports === null || typeof ports !== "object") {
+          // What the step opened is closed whatever comes next — also when its ports are refused.
+          const destroy = step.destroy;
+          if (destroy) cleanups.push(() => destroy(ports));
+          if (
+            ports === null ||
+            typeof ports !== "object" ||
+            Array.isArray(ports)
+          ) {
             throw new TypeError("system: a step gives an object of ports");
           }
-          for (const name of Object.keys(ports)) {
-            if (name in ctx) {
+          // Its own names, symbols too; not what every object inherits (`toString`).
+          for (const name of Reflect.ownKeys(ports)) {
+            if (Object.hasOwn(ctx, name)) {
+              const shown =
+                typeof name === "symbol" ? String(name) : JSON.stringify(name);
               throw new Error(
-                `system: the port ${JSON.stringify(name)} is already given by an earlier step`,
+                `system: the port ${shown} is already given by an earlier step`,
               );
             }
           }
           ctx = Object.freeze({ ...ctx, ...ports });
-          const destroy = step.destroy;
-          if (destroy) cleanups.push(() => destroy(ports));
         }
       } catch (error) {
         const errors = await close(cleanups);
@@ -89,11 +97,18 @@ function builder<C extends object>(steps: readonly Step[]): SystemBuilder<C> {
       return {
         ctx: ctx as Readonly<C>,
         destroy(): Promise<void> {
-          closed ??= close(cleanups).then((errors) => {
-            if (errors.length > 0) {
-              throw new AggregateError(errors, "system: closing a step failed");
-            }
-          });
+          // Set before the first step is closed: a destroy called from a destroy gets the
+          // same promise, and nothing is closed twice.
+          closed ??= Promise.resolve()
+            .then(() => close(cleanups))
+            .then((errors) => {
+              if (errors.length > 0) {
+                throw new AggregateError(
+                  errors,
+                  "system: closing a step failed",
+                );
+              }
+            });
           return closed;
         },
       };

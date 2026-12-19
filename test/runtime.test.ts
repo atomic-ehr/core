@@ -221,6 +221,106 @@ describe("cache: answer regions", () => {
   });
 });
 
+describe("cache: review of 4d59997", () => {
+  const R = answerRegion<number>("review", { max: 4 });
+
+  test("flush or drop inside the builder, before its first await: the answer is not kept", async () => {
+    const cache = createCache();
+    const region = cache.answers(R);
+    expect(
+      await region.ask("x", async () => {
+        cache.flush();
+        return { value: 1, keep: true };
+      }),
+    ).toBe(1);
+    expect(await region.ask("x", async () => ({ value: 2, keep: true }))).toBe(
+      2,
+    );
+    expect(
+      await region.ask("y", async () => {
+        region.drop(() => true);
+        return { value: 1, keep: true };
+      }),
+    ).toBe(1);
+    expect(await region.ask("y", async () => ({ value: 2, keep: true }))).toBe(
+      2,
+    );
+  });
+
+  test("the same key asked inside the builder, before its first await, starts no second build", async () => {
+    const region = createCache().answers(R);
+    let built = 0;
+    const build = async (): Promise<{ value: number; keep: boolean }> => {
+      built++;
+      // Not awaited: a builder that awaits its own key waits for itself.
+      if (built === 1) void region.ask("x", build);
+      return { value: built, keep: true };
+    };
+    expect(await region.ask("x", build)).toBe(1);
+    expect(built).toBe(1);
+  });
+
+  test("a builder that throws before it returns a promise is an error of the ask, not kept", async () => {
+    const region = createCache().answers(R);
+    await expect(
+      region.ask("x", () => {
+        throw new Error("sync");
+      }),
+    ).rejects.toThrow("sync");
+    expect(await region.ask("x", async () => ({ value: 2, keep: true }))).toBe(
+      2,
+    );
+  });
+
+  test("a promise as the value is refused and not kept — a rejected one is not kept for ever", async () => {
+    const region = createCache().answers(
+      answerRegion<unknown>("loose answers", { max: 4 }),
+    );
+    await expect(
+      region.ask("x", async () => ({
+        value: Promise.reject(new Error("oops")),
+        keep: true,
+      })),
+    ).rejects.toThrow("not a promise");
+    expect(await region.ask("x", async () => ({ value: 2, keep: true }))).toBe(
+      2,
+    );
+  });
+
+  test("flush of one region empties it and no other; the generation stays", async () => {
+    const cache = createCache();
+    const OTHER = answerRegion<number>("other", { max: 4 });
+    const one = cache.answers(R);
+    const other = cache.answers(OTHER);
+    await one.ask("x", async () => ({ value: 1, keep: true }));
+    await other.ask("x", async () => ({ value: 1, keep: true }));
+    const gate = defer<{ value: number; keep: boolean }>();
+    const flying = one.ask("y", () => gate.promise);
+    cache.flush(R);
+    gate.resolve({ value: 5, keep: true });
+    expect(await flying).toBe(5);
+    expect(cache.generation).toBe(0);
+    const again = async () => ({ value: 2, keep: true });
+    expect(await one.ask("x", again)).toBe(2);
+    expect(await one.ask("y", again)).toBe(2);
+    expect(await other.ask("x", again)).toBe(1);
+  });
+
+  test("a region is of one type: it is not taken as a region of another", () => {
+    const cache = createCache();
+    // @ts-expect-error a region of numbers is not a region of unknown
+    cache.answers<unknown>(R);
+    const NODES = objectRegion<{ a: 1 }, number>("nodes");
+    // @ts-expect-error a region of numbers is not a region of unknown
+    cache.objects<{ a: 1 }, unknown>(NODES);
+    // @ts-expect-error a region keyed by { a: 1 } is not a region keyed by any object
+    cache.objects<object, number>(NODES);
+    // @ts-expect-error an answer region does not keep promises
+    const P: ReturnType<typeof answerRegion<Promise<number>>> = R;
+    expect(P).toBe(R as never);
+  });
+});
+
 describe("system", () => {
   test("steps run in order, each sees the ports before it; the context is frozen", async () => {
     const order: string[] = [];
@@ -265,6 +365,54 @@ describe("system", () => {
         .use(() => ({ fcm: 2 }))
         .start(),
     ).rejects.toThrow('the port "fcm" is already given');
+  });
+
+  test("a step whose port is already given is closed too, in reverse order", async () => {
+    const order: number[] = [];
+    await expect(
+      system()
+        .use(() => ({ a: 1 }), { destroy: (p) => void order.push(p.a) })
+        .use(() => ({ a: 2 }), { destroy: (p) => void order.push(p.a) })
+        .start(),
+    ).rejects.toThrow('the port "a" is already given');
+    expect(order).toEqual([2, 1]);
+  });
+
+  test("a port named by a symbol is a port: given twice is an error", async () => {
+    const port = Symbol("port");
+    await expect(
+      system()
+        .use(() => ({ [port]: 1 }))
+        .use(() => ({ [port]: 2 }))
+        .start(),
+    ).rejects.toThrow("Symbol(port)");
+  });
+
+  test("a port may have a name every object inherits; an array is not ports", async () => {
+    const { ctx } = await system()
+      .use(() => ({ toString: () => "port" }))
+      .start();
+    expect(ctx.toString()).toBe("port");
+    await expect(
+      system()
+        .use(() => [1] as unknown as { a: number })
+        .start(),
+    ).rejects.toThrow("an object of ports");
+  });
+
+  test("destroy called from a destroy closes each step once", async () => {
+    let closed = 0;
+    const app = await system()
+      .use(() => ({ a: 1 }), {
+        destroy: () => {
+          closed++;
+          void app.destroy();
+        },
+      })
+      .start();
+    await app.destroy();
+    await app.destroy();
+    expect(closed).toBe(1);
   });
 
   test("a failing destroy does not stop the others", async () => {

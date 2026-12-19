@@ -35,8 +35,13 @@ The context goes first. A wider context is accepted where a narrower one is aske
 passes its whole context to every library, and a library works with the two ports a test gives it.
 
 The ports are the smallest thing their users need: `Canonicals` is `resolveEntry` + `read` (the
-`CanonicalManager` of fhir-canonical-manager has both), `Schemas` is `resolve`, `FHIRPath` is `evaluate`,
-`Terminology` is `validateCode` (+ `validateCodes`). A miss of `Canonicals` is an error with `code`
+`CanonicalManager` of fhir-canonical-manager has both; `searchEntries` is optional, for who lists), `Schemas`
+is `resolve`, `FHIRPath` is `evaluate`, `Terminology` is `validateCode` (+ `validateCodes`).
+
+An engine of FHIRPath is built once for a context, so what belongs to one call is given with the call —
+`evaluate(expression, root, variables, node, call)`: `call.resolveReference` (where `resolve()` finds a target
+this time) and `call.schemas` (the lookup of this run, which notes its first error). An engine must not keep
+the sources of the first run that used it. A miss of `Canonicals` is an error with `code`
 `NOT_FOUND` / `NO_MATCH`; any other error is a failure.
 
 ## Cache
@@ -65,9 +70,12 @@ Rules, the same for every region:
   timeout — `keep: false`: given back, asked again next time.
 - **The same question at once is asked once** — everyone waits for the same answer (or the same error).
 - **After `flush()` an old question does not write.** Its answer goes to who asked; a question asked after
-  the flush is a new one. `drop(match)` does the same for the keys it matches (one package replaced).
-- **An object region does not keep promises** (by type and at run time): a rejected promise kept by an
-  object would be an error kept forever. Asynchronous values go to an answer region.
+  the flush is a new one. `flush(REGION)` does the same for one region, `drop(match)` for the keys it matches
+  (one package replaced). This holds from the first line of the builder: a question is in the air before its
+  builder runs.
+- **No region keeps a promise** (by type and at run time): a rejected promise kept as a value would be an
+  error kept forever. Asynchronous values go to an answer region, awaited in the builder.
+- **A region is of exactly one type**: a region of numbers is not accepted as a region of `unknown`.
 - **A region of answers has a size** (`max`); the least recently used answer goes first.
 - **The key is everything the answer depends on** — url, version, package, settings, the version of the
   code that builds it. The cache cannot check this; the owner of the region must.
@@ -90,7 +98,8 @@ const { ctx, destroy } = await system()
 A step gets the context built before it and gives its ports. A step that asks for a port not given yet does
 not typecheck, so there are no dependency names to sort. `start()` runs the steps in order and freezes the
 context; a step that fails closes the ones before it. `destroy()` closes them in reverse order, once, each
-even when another fails. A port given twice is an error.
+even when another fails; a `destroy()` called from a `destroy` closes nothing twice. A port given twice is an
+error — and the step that gave it is closed too.
 
 `derive(ctx, extra)` is a frozen copy of `ctx` with `extra` over it — not a prototype chain. One run of a
 validation is such a context: the ports of the application plus the state of this run, so every library

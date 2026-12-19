@@ -14,14 +14,15 @@
 
 declare const types: unique symbol;
 
-/** A value that is not a promise: an object region keeps values, never promises. */
+/** A value that is not a promise: a region keeps values, never promises. */
 export type NotPromise<V> = V extends PromiseLike<unknown> ? never : V;
 
 /** A region of values kept by an object (a schema node): it lives as long as the object. */
 export interface ObjectRegionDef<K extends object, V> {
   readonly kind: "objects";
   readonly name: string;
-  readonly [types]?: (key: K) => V;
+  /** Not there at run time: makes the region of exactly one type of key and of value. */
+  readonly [types]?: (key: K, value: V) => [K, V];
 }
 
 /** A region of answers kept by a string made of everything the answer depends on. */
@@ -30,7 +31,8 @@ export interface AnswerRegionDef<V> {
   readonly name: string;
   /** How many answers are kept; the least recently used goes first. */
   readonly max: number;
-  readonly [types]?: () => V;
+  /** Not there at run time: makes the region of exactly one type of value. */
+  readonly [types]?: (value: V) => V;
 }
 
 /**
@@ -50,7 +52,7 @@ export function objectRegion<K extends object, V>(
 export function answerRegion<V>(
   name: string,
   options: { max: number },
-): AnswerRegionDef<V> {
+): AnswerRegionDef<NotPromise<V>> {
   if (!Number.isInteger(options?.max) || options.max < 1) {
     throw new TypeError(
       `cache region ${name}: max must be a positive integer, got ${String(options?.max)}`,
@@ -60,8 +62,11 @@ export function answerRegion<V>(
     kind: "answers",
     name,
     max: options.max,
-  }) as AnswerRegionDef<V>;
+  }) as AnswerRegionDef<NotPromise<V>>;
 }
+
+/** Any region, whatever it keeps. */
+export type RegionDef = ObjectRegionDef<any, any> | AnswerRegionDef<any>;
 
 export interface ObjectRegion<K extends object, V> {
   /** The value kept for `key`, or the one `build` gives — kept unless `build` throws. */
@@ -103,9 +108,12 @@ export interface Cache {
     region: ObjectRegionDef<K, V>,
   ): ObjectRegion<K, V>;
   answers<V>(region: AnswerRegionDef<V>): AnswerRegion<V>;
-  /** Forgets everything. A region taken before stays usable, and is empty. */
-  flush(): void;
-  /** How many times `flush()` was called. */
+  /**
+   * Forgets everything — or, given a region, what that region keeps. A region taken before
+   * stays usable, and is empty. An answer being built is given to who asked, and not kept.
+   */
+  flush(region?: RegionDef): void;
+  /** How many times everything was flushed. */
   readonly generation: number;
   stats(): RegionStats[];
 }
@@ -192,34 +200,59 @@ class Answers<V> implements AnswerRegion<V> {
       return flying.promise;
     }
     this.misses++;
-    const flight: Flight<V> = { promise: undefined as never, stale: false };
-    flight.promise = (async () => {
-      const answer = await build();
-      if (
-        answer === null ||
-        typeof answer !== "object" ||
-        typeof answer.keep !== "boolean" ||
-        !("value" in answer)
-      ) {
-        throw new TypeError(
-          `cache region ${this.name}: a builder answers { value, keep }`,
-        );
-      }
-      if (answer.keep && !flight.stale) this.put(key, answer.value);
-      return answer.value;
-    })();
+    let land!: (value: V) => void;
+    let crash!: (error: unknown) => void;
+    const flight: Flight<V> = {
+      promise: new Promise<V>((resolve, reject) => {
+        land = resolve;
+        crash = reject;
+      }),
+      stale: false,
+    };
+    // In the air before the builder runs: a flush, a drop or the same question asked from
+    // inside the builder — before its first await — meets this flight.
     const inflight = this.inflight;
     inflight.set(key, flight);
     const landed = () => {
       if (inflight.get(key) === flight) inflight.delete(key);
     };
     flight.promise.then(landed, landed);
+    this.build(key, flight, build).then(land, crash);
     return flight.promise;
+  }
+
+  private async build(
+    key: string,
+    flight: Flight<V>,
+    build: () => Promise<Answer<V>>,
+  ): Promise<V> {
+    const answer = await build();
+    if (
+      answer === null ||
+      typeof answer !== "object" ||
+      typeof answer.keep !== "boolean" ||
+      !("value" in answer)
+    ) {
+      throw new TypeError(
+        `cache region ${this.name}: a builder answers { value, keep }`,
+      );
+    }
+    if (isThenable(answer.value)) {
+      // A promise kept as an answer would keep its rejection for ever. Its own rejection is
+      // not reported a second time.
+      Promise.resolve(answer.value).then(undefined, () => {});
+      throw new TypeError(
+        `cache region ${this.name}: an answer is a value, not a promise — await it in the builder`,
+      );
+    }
+    if (answer.keep && !flight.stale) this.put(key, answer.value);
+    return answer.value;
   }
 
   private put(key: string, value: V): void {
     const store = this.store;
-    if (!store.has(key) && store.size >= this.max) {
+    // The key is not there: a kept answer is a hit, and a key has one flight at a time.
+    if (store.size >= this.max) {
       const oldest = store.keys().next();
       if (!oldest.done) store.delete(oldest.value);
     }
@@ -291,7 +324,11 @@ export function createCache(): Cache {
       }
       return state as Answers<V>;
     },
-    flush(): void {
+    flush(region?: RegionDef): void {
+      if (region !== undefined) {
+        regions.get(region)?.reset();
+        return;
+      }
       generation++;
       for (const state of regions.values()) state.reset();
     },
