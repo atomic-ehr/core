@@ -1,20 +1,35 @@
 /**
- * The ports of a context: what the Atomic libraries ask of one another. Each is the
- * smallest thing its users need; a library gives an implementation and takes the others
- * through the context, never by importing them.
+ * The ports of a context: what the Atomic libraries ask of ONE ANOTHER. A library gives an
+ * implementation of a port and takes the others through the context, never by importing
+ * them.
  *
- *  - `fcm`         — @atomic-ehr/fhir-canonical-manager (`CanonicalManager` has all of it)
- *  - `fhirschema`  — @atomic-ehr/fhirschema (a definition translated into a schema)
- *  - `fhirpath`    — @atomic-ehr/fhirpath (or any engine)
- *  - `terminology` — a terminology engine: a server, the packages, a chain of them
+ * The rule of this file: only what two packages share is here. What one package needs of
+ * the application — its network, its clock, its store of resources, its trace — stays an
+ * option of that package.
+ *
+ *  - `fcm`         — definitions: @atomic-ehr/fhir-canonical-manager gives, fhirschema reads
+ *  - `fhirschema`  — schemas: @atomic-ehr/fhirschema gives, a FHIRPath engine reads
+ *  - `fhirpath`    — expressions: @atomic-ehr/fhirpath (or any engine) gives, fhirschema calls
+ *  - `terminology` — codes: a terminology engine gives, fhirschema calls
+ *  - `validator`   — validation: fhirschema gives, any package calls (fcm too)
  *  - `cache`       — what any of them may compute again (`createCache`)
  */
 
 import type { Cache } from "./cache.js";
 
+// ── Definitions: fcm gives, fhirschema reads ────────────────────────────────
+
 export interface PackageId {
   name: string;
   version: string;
+}
+
+/** How a definition or a schema is asked for besides its url. */
+export interface CanonicalOptions {
+  /** The version the reference names (`url|version`). */
+  version?: string;
+  /** Where the reference is written: its package chooses between definitions of one url. */
+  sourceContext?: { package?: PackageId };
 }
 
 /** Where a definition is: in which package, under which id of its manager. */
@@ -24,19 +39,6 @@ export interface CanonicalEntry {
   url?: string;
   version?: string;
   package?: PackageId;
-  /** Of a StructureDefinition: `resource`, `complex-type`, `primitive-type`, `logical`. */
-  kind?: string;
-  /** Of a StructureDefinition: the type it defines or constrains. */
-  type?: string;
-}
-
-export interface CanonicalOptions {
-  /** The version the reference names (`url|version`). */
-  version?: string;
-  /** Only in the package of this name. */
-  package?: string;
-  /** Where the reference is written: its package chooses between definitions of one url. */
-  sourceContext?: { package?: PackageId };
 }
 
 /**
@@ -52,22 +54,52 @@ export interface Canonicals {
   /** The resource of that entry — read from where it was found, not looked up again. */
   read(entry: CanonicalEntry): Promise<unknown>;
   /**
-   * Optional: the entries that are there — never installs, never asks a catalog. For who
-   * lists (the types of a version, the definitions of a package), not for who validates.
+   * A counter that changes when an answer may have changed — a package added, replaced,
+   * fetched. The owner counts; who keeps what it derived from a definition puts the number
+   * into its key, so that what was kept before a load does not answer after it. Absent —
+   * the definitions never change.
    */
-  searchEntries?(params: {
-    kind?: string;
-    url?: string;
-    type?: string;
-    version?: string;
-    package?: PackageId;
-  }): Promise<CanonicalEntry[]>;
+  revision?(): number;
 }
 
-/** A definition as a schema, or `undefined` when there is none. A throw is an error. */
-export interface Schemas<S = unknown> {
-  resolve(url: string, options?: CanonicalOptions): Promise<S | undefined>;
+// ── Schemas: fhirschema gives, a FHIRPath engine reads ──────────────────────
+
+/** What a reader of a schema relies on. A FHIRSchema of fhirschema has all of it. */
+export interface SchemaElementView {
+  readonly type?: string;
+  readonly array?: boolean;
+  readonly choices?: readonly string[];
+  readonly choiceOf?: string;
+  /** Another element stands here: of which schema (absent — this one) and by which path. */
+  readonly elementReference?: {
+    readonly schema?: string;
+    readonly path?: string;
+  };
+  readonly elements?: Readonly<Record<string, SchemaElementView>>;
 }
+
+export interface SchemaView extends SchemaElementView {
+  readonly url: string;
+  readonly name: string;
+  readonly version?: string;
+  readonly kind: string;
+  readonly type: string;
+  /** The canonical url of the base — asked of `Schemas.resolve`, never cut down to a name. */
+  readonly base?: string;
+  /** `constraint` — a profile. A name may answer with one, and a profile is not a type. */
+  readonly derivation?: "specialization" | "constraint";
+}
+
+/** `S` — the schema of the owner (`FHIRSchema`); a reader needs no more than a `SchemaView`. */
+export interface Schemas<S extends SchemaView = SchemaView> {
+  /**
+   * By a canonical url or by the name a schema uses for a type (`Patient`, `string`): the
+   * owner knows the url of a name. `undefined` — there is none; a throw is an error.
+   */
+  resolve(ref: string, options?: CanonicalOptions): Promise<S | undefined>;
+}
+
+// ── FHIRPath: an engine gives, fhirschema calls ─────────────────────────────
 
 /** What an expression is evaluated on: a type and, inside it, a path (`Bundle` + `entry.request`). */
 export interface FHIRPathNode {
@@ -92,23 +124,28 @@ export type ResolveReference = (
  * What belongs to one call, not to the engine: an engine is built once for a context and
  * must not keep the sources of the first run that used it.
  */
-export interface FHIRPathCall<S = unknown> {
+export interface FHIRPathCall {
   /** Where `resolve()` finds a target for this call (the Bundles around, the caller's store). */
   resolveReference?: ResolveReference;
-  /** The schemas of this call — a run's own lookup, which notes its first error. Default: the engine's. */
-  schemas?: Schemas<S>;
+  /**
+   * The schemas of this call — a run's own lookup, which notes its first error. Default: the
+   * engine's. What the engine keeps in `ctx.cache` must not answer instead of them.
+   */
+  schemas?: Schemas;
 }
 
 /** The result is the FHIRPath collection, as an array. */
-export interface FHIRPath<S = unknown> {
+export interface FHIRPath {
   evaluate(
     expression: string,
     root: unknown,
     variables?: Record<string, unknown>,
     node?: FHIRPathNode,
-    call?: FHIRPathCall<S>,
+    call?: FHIRPathCall,
   ): unknown[] | Promise<unknown[]>;
 }
+
+// ── Terminology: a terminology engine gives, fhirschema calls ───────────────
 
 /** `unknown` — the engine cannot say (the value set is not there, the server did not answer). */
 export type TerminologyVerdict = "in" | "not-in" | "unknown";
@@ -146,13 +183,48 @@ export interface Terminology {
   ): TerminologyResult[] | Promise<TerminologyResult[]>;
 }
 
-/** `S` — the type of a schema; `unknown` for a library that does not read schemas. */
-export interface Ports<S = unknown> {
+// ── Validation: fhirschema gives, any package calls ─────────────────────────
+
+export interface Issue {
+  code: string;
+  severity?: "error" | "warning" | "information";
+  path: (string | number)[];
+  message?: string;
+}
+
+/** What every caller may read. The owner answers with more (fhirschema: notChecked, deferred). */
+export interface ValidationOutcome {
+  /** Speaks only for the rules that ran. */
+  valid: boolean;
+  issues: Issue[];
+}
+
+/**
+ * A package that cannot import the validator (fcm: fhirschema reads fcm) asks through the
+ * context: a function that validates names `validator` in its first argument.
+ */
+export interface Validator {
+  /**
+   * The answer is final: what needs the terminology or the store of resources is asked
+   * before it is given. `strict` — a profile or a resource type that is not found is an
+   * issue, not a silent pass.
+   */
+  validate(
+    resource: unknown,
+    options?: { profiles?: string[]; strict?: boolean },
+  ): Promise<ValidationOutcome>;
+}
+
+// ── The context ─────────────────────────────────────────────────────────────
+
+/** `S` — the schema of the context; a library that only reads schemas leaves it out. */
+export interface Ports<S extends SchemaView = SchemaView> {
   cache: Cache;
   fcm: Canonicals;
   fhirschema: Schemas<S>;
-  fhirpath: FHIRPath<S>;
+  fhirpath: FHIRPath;
   terminology: Terminology;
+  validator: Validator;
 }
 
 /**
@@ -169,5 +241,5 @@ export interface Ports<S = unknown> {
 export type Ctx<
   K extends keyof Ports = never,
   O extends keyof Ports = never,
-  S = unknown,
+  S extends SchemaView = SchemaView,
 > = Readonly<Pick<Ports<S>, K> & Partial<Pick<Ports<S>, O>>>;

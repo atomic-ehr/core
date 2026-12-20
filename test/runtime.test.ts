@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { type Ctx, createCache, derive, system } from "../src/runtime";
+import {
+  type Canonicals,
+  type Ctx,
+  createCache,
+  derive,
+  type Schemas,
+  system,
+  type Validator,
+} from "../src/runtime";
 
 const defer = <T>() => {
   let resolve!: (value: T) => void;
@@ -762,5 +770,58 @@ describe("Ctx: a function names the slice it needs", () => {
     // @ts-expect-error fcm is required
     const missing: Ctx<"fcm", "cache"> = { cache: createCache() };
     expect(missing.fcm).toBeUndefined();
+  });
+
+  test("a schema of the owner is read as a view, by a url or by the name of a type", async () => {
+    const patient = {
+      url: "http://hl7.org/fhir/StructureDefinition/Patient",
+      name: "Patient",
+      kind: "resource",
+      type: "Patient",
+      derivation: "specialization" as const,
+      elements: { name: { type: "HumanName", array: true } },
+      required: ["name"], // of the owner: a reader does not see it
+    };
+    const fhirschema: Schemas<typeof patient> = {
+      resolve: async (ref) =>
+        ref === "Patient" || ref === patient.url ? patient : undefined,
+    };
+    const typeOf = async (ctx: Ctx<"fhirschema">, type: string, path: string) =>
+      (await ctx.fhirschema.resolve(type))?.elements?.[path]?.type;
+    expect(await typeOf({ fhirschema }, "Patient", "name")).toBe("HumanName");
+    expect(await typeOf({ fhirschema }, patient.url, "name")).toBe("HumanName");
+    expect(await typeOf({ fhirschema }, "Nope", "name")).toBeUndefined();
+    // @ts-expect-error what has no url, kind and type is not a schema
+    const loose: Schemas<{ name: string }> = fhirschema;
+    expect(loose).toBe(fhirschema);
+  });
+
+  test("a validator is asked through the context; definitions say when they changed", async () => {
+    const validator: Validator = {
+      validate: async (_resource, options) => ({
+        valid: false,
+        issues: [
+          { code: options?.strict ? "fs100" : "fs200", path: ["id", 0] },
+        ],
+      }),
+    };
+    const codes = async (ctx: Ctx<"validator">, resource: unknown) =>
+      (await ctx.validator.validate(resource, { strict: true })).issues.map(
+        (issue) => issue.code,
+      );
+    expect(await codes({ validator }, {})).toEqual(["fs100"]);
+
+    let revision = 0;
+    const fcm: Canonicals = {
+      resolveEntry: async (url) => ({ id: url, resourceType: "ValueSet" }),
+      read: async () => ({}),
+      revision: () => revision,
+    };
+    const keyOf = (ctx: Ctx<"fcm">, url: string) =>
+      JSON.stringify([ctx.fcm.revision?.() ?? 0, url]);
+    const before = keyOf({ fcm }, "u");
+    revision++;
+    expect(keyOf({ fcm }, "u")).not.toBe(before);
+    expect(keyOf({ fcm: { ...fcm, revision: undefined } }, "u")).toBe(before);
   });
 });

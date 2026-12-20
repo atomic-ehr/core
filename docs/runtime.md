@@ -17,6 +17,7 @@ nothing of the others: it gives an implementation of a port and takes the other 
 | a definition as a schema, everything derived from a schema | fhirschema | `ctx.fhirschema` |
 | parsed expressions | fhirpath | `ctx.fhirpath` |
 | answers of terminology servers | a terminology engine | `ctx.terminology` |
+| whether a resource is valid | fhirschema | `ctx.validator` |
 | whatever any of them may compute again | — | `ctx.cache` |
 
 The others ask the owner through the context and keep no copy. The FHIRPath engine does not keep a type model:
@@ -34,15 +35,25 @@ function translate(ctx: Ctx<"fcm", "cache">, url: string) { … }
 The context goes first. A wider context is accepted where a narrower one is asked for, so an application
 passes its whole context to every library, and a library works with the two ports a test gives it.
 
-The ports are the smallest thing their users need: `Canonicals` is `resolveEntry` + `read` (the
-`CanonicalManager` of fhir-canonical-manager has both; `searchEntries` is optional, for who lists), `Schemas`
-is `resolve`, `FHIRPath` is `evaluate`, `Terminology` is `validateCode` (+ `validateCodes`).
+The rule of the ports: **only what two packages share is here.** What one package needs of the application —
+its network, its clock, its store of resources, its trace — stays an option of that package.
 
-An engine of FHIRPath is built once for a context, so what belongs to one call is given with the call —
-`evaluate(expression, root, variables, node, call)`: `call.resolveReference` (where `resolve()` finds a target
-this time) and `call.schemas` (the lookup of this run, which notes its first error). An engine must not keep
-the sources of the first run that used it. A miss of `Canonicals` is an error with `code`
-`NOT_FOUND` / `NO_MATCH`; any other error is a failure.
+- `Canonicals` (`ctx.fcm`) — `resolveEntry` + `read`; the `CanonicalManager` of fhir-canonical-manager has
+  both. A miss is an error with `code` `NOT_FOUND` / `NO_MATCH`; any other error is a failure. `revision?()`
+  is a counter that changes when an answer may have changed (a package added, replaced, fetched): who keeps
+  what it derived from a definition puts the number into its key.
+- `Schemas` (`ctx.fhirschema`) — `resolve(ref)`: by a canonical url or by the name a schema uses for a type
+  (`Patient`, `string`). The owner answers with its own schema; a reader relies on a `SchemaView` — `url`,
+  `name`, `kind`, `type`, `base`, `derivation`, and of an element `type`, `array`, `choices`, `choiceOf`,
+  `elementReference`, `elements`.
+- `FHIRPath` (`ctx.fhirpath`) — `evaluate(expression, root, variables, node, call)`. An engine is built once
+  for a context, so what belongs to one call is given with the call: `call.resolveReference` (where
+  `resolve()` finds a target this time) and `call.schemas` (the lookup of this run). An engine must not keep
+  the sources of the first run that used it, and it keeps no type model: it asks the schemas.
+- `Terminology` (`ctx.terminology`) — `validateCode` (+ `validateCodes`).
+- `Validator` (`ctx.validator`) — `validate(resource, { profiles?, strict? })` → `{ valid, issues }`, the
+  final answer. A package that cannot import the validator (fcm: fhirschema reads fcm) asks through the
+  context. It is the **last** step of a system: it keeps the context of its step.
 
 ## Cache
 
@@ -137,4 +148,4 @@ called during the run gets its resolver and its errors without closures.
 
 `@atomic-ehr/core` (the root) still exports the service interfaces (`AtomicContext`, `AtomicService`,
 `Validator`, …), hooks and plugins. Its `*Extensions` are now interfaces, so declaration merging works. The
-runtime is not re-exported from the root: both have a `Terminology`.
+runtime is not re-exported from the root: both have a `Terminology` and a `Validator`.
