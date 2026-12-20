@@ -47,7 +47,8 @@
   "devDependencies": {
     "@types/bun": "latest",
     "tsup": "^8.5.0",
-    "@biomejs/biome": "^2.2.5"
+    "@biomejs/biome": "^2.2.5",
+    "typescript": "^5.9.2"
   },
   "peerDependencies": {
     "typescript": "^5"
