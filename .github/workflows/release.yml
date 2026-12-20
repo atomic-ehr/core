@@ -104,6 +104,20 @@ jobs:
       - name: Update npm
         run: npm install -g npm@11
 
+      # The tag is the version of package.json, and a stable one: `latest` is given to
+      # nothing else (v0.2.0-rc.1, or a tag that names another version, stops here).
+      - name: Check the tag is the version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME is not v$version of package.json"
+            exit 1
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::$version is not a stable version: it is not published as latest"
+            exit 1
+          fi
+
       - name: Publish release
         run: npm publish --tag latest --access public
 
