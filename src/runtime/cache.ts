@@ -18,6 +18,12 @@
 export type NotPromise<V> = V extends PromiseLike<unknown> ? never : V;
 
 /**
+ * What a namespace keeps: not a promise, and not `undefined` — `undefined` is the answer for
+ * a key that is not there. A namespace of `Schema | undefined` is a namespace of `Schema`.
+ */
+export type Kept<V> = Exclude<NotPromise<V>, undefined>;
+
+/**
  * How long something is kept, in milliseconds: a number, or a function of what is kept.
  * `0` — not kept; `Infinity` — until it is evicted or cleared.
  */
@@ -58,14 +64,20 @@ export interface Namespace<V> {
   clear(): Promise<void>;
   /**
    * The value kept for `key`; or the one being loaded for it right now; or the one `load`
-   * gives. `undefined` is given back and not kept. An error of `load` is the error of
-   * everyone waiting, and is kept only for `errorTtl`.
+   * gives. A loader may answer `undefined` — not known: it is given back and not kept. An
+   * error of `load`, thrown or rejected, is the error of everyone waiting, and is kept only
+   * for `errorTtl`.
    */
   getOrSet(
     key: string,
     load: () => V | PromiseLike<V>,
     options?: LoadOptions<V>,
   ): Promise<V>;
+  getOrSet(
+    key: string,
+    load: () => V | undefined | PromiseLike<V | undefined>,
+    options?: LoadOptions<V>,
+  ): Promise<V | undefined>;
 }
 
 export interface NamespaceStats {
@@ -83,7 +95,8 @@ export interface NamespaceStats {
 export interface Cache {
   /**
    * The namespace of this name. The name is its identity: taken again with the same options
-   * it is the same namespace, with other options it is an error.
+   * it is the same namespace, with other options it is an error. A `ttl` that is a function
+   * is the same option only when it is the same function: keep it in a constant.
    *
    * A name is a constant with the prefix of the package that owns it (`fhirschema.schemas`),
    * and has one type of value: the cache cannot check the type, the owner must. What changes
@@ -92,8 +105,8 @@ export interface Cache {
    */
   namespace<V>(
     name: string,
-    options: NamespaceOptions<NotPromise<V>>,
-  ): Namespace<NotPromise<V>>;
+    options: NamespaceOptions<Kept<V>>,
+  ): Namespace<Kept<V>>;
   /** Forgets everything of every namespace. A namespace taken before stays usable. */
   clear(): Promise<void>;
   stats(): NamespaceStats[];
@@ -116,7 +129,7 @@ interface Entry<V> {
 }
 
 interface Flight<V> {
-  promise: Promise<V>;
+  promise: Promise<V | undefined>;
   /** Cleared, deleted or set while in the air: the value goes to who asked, and is not kept. */
   stale: boolean;
 }
@@ -191,26 +204,38 @@ class Space<V> implements Namespace<V> {
     this.reset();
   }
 
-  async getOrSet(
+  getOrSet(
     key: string,
     load: () => V | PromiseLike<V>,
     options?: LoadOptions<V>,
-  ): Promise<V> {
+  ): Promise<V>;
+  async getOrSet(
+    key: string,
+    load: () => V | undefined | PromiseLike<V | undefined>,
+    options?: LoadOptions<V>,
+  ): Promise<V | undefined> {
     if (typeof load !== "function") {
       throw new TypeError(`cache ${this.name}: getOrSet takes a loader`);
     }
+    // Before anything is loaded or answered: a wrong lifetime is an error of this call, on a
+    // hit too, not something found out after the load.
+    if (!isTtlOption(options?.ttl) || !isTtlOption(options?.errorTtl)) {
+      throw new TypeError(
+        `cache ${this.name}: ttl and errorTtl are milliseconds, 0 or more, or a function`,
+      );
+    }
     const entry = this.live(key);
-    if (entry) return this.hit(key, entry) as V;
+    if (entry) return this.hit(key, entry);
     const flying = this.inflight.get(key);
     if (flying) {
       this.joined++;
       return flying.promise;
     }
     this.misses++;
-    let land!: (value: V) => void;
+    let land!: (value: V | undefined) => void;
     let crash!: (error: unknown) => void;
     const flight: Flight<V> = {
-      promise: new Promise<V>((resolve, reject) => {
+      promise: new Promise<V | undefined>((resolve, reject) => {
         land = resolve;
         crash = reject;
       }),
@@ -220,9 +245,9 @@ class Space<V> implements Namespace<V> {
     // the loader — before its first await — meets this flight.
     const inflight = this.inflight;
     inflight.set(key, flight);
-    // Called by the load the moment it has its value, before anything is kept: from then on
-    // the key is what the store says. A flight left in the air a moment longer would answer
-    // for a value that has expired or was evicted since.
+    // Called by the load in the same breath as it keeps its value: from then on the key is
+    // what the store says. A flight left in the air a moment longer would answer for a value
+    // that has expired or was evicted since.
     const landed = () => {
       if (inflight.get(key) === flight) inflight.delete(key);
     };
@@ -233,27 +258,49 @@ class Space<V> implements Namespace<V> {
   private async load(
     key: string,
     flight: Flight<V>,
-    load: () => V | PromiseLike<V>,
+    load: () => V | undefined | PromiseLike<V | undefined>,
     options: LoadOptions<V> | undefined,
     landed: () => void,
-  ): Promise<V> {
-    let value: V;
+  ): Promise<V | undefined> {
+    let value: V | undefined;
     try {
-      value = await load();
+      // A loader that throws before it returns is a loader that rejects: the key stays in the
+      // air until then, and who asks meanwhile waits for the same error.
+      let pending: V | undefined | PromiseLike<V | undefined>;
+      try {
+        pending = load();
+      } catch (error) {
+        pending = Promise.reject(error);
+      }
+      value = await pending;
     } catch (error) {
-      landed();
-      const ttl = this.ttlOf(
-        "errorTtl",
-        options?.errorTtl ?? this.options.errorTtl ?? 0,
-        error,
-      );
+      // The lifetime is asked first: it may be a function of the owner, and a set or a delete
+      // made from it grounds this flight. Then the flight leaves the air and the error is
+      // kept, with nothing in between.
+      let ttl: number;
+      try {
+        ttl = this.ttlOf(
+          "errorTtl",
+          options?.errorTtl ?? this.options.errorTtl ?? 0,
+          error,
+        );
+      } finally {
+        landed();
+      }
       if (ttl > 0 && !flight.stale) this.keep(key, undefined, error, true, ttl);
       throw error;
     }
-    landed();
     // Not known: given back, asked again next time.
-    if (value === undefined) return value;
-    const ttl = this.ttlOf("ttl", options?.ttl ?? this.options.ttl, value);
+    if (value === undefined) {
+      landed();
+      return value;
+    }
+    let ttl: number;
+    try {
+      ttl = this.ttlOf("ttl", options?.ttl ?? this.options.ttl, value);
+    } finally {
+      landed();
+    }
     if (ttl > 0 && !flight.stale) this.keep(key, value, undefined, false, ttl);
     return value;
   }
@@ -358,8 +405,8 @@ export function createCache(options?: { now?: () => number }): Cache {
   return {
     namespace<V>(
       name: string,
-      options: NamespaceOptions<NotPromise<V>>,
-    ): Namespace<NotPromise<V>> {
+      options: NamespaceOptions<Kept<V>>,
+    ): Namespace<Kept<V>> {
       if (typeof name !== "string" || name === "") {
         throw new TypeError("cache: a namespace has a name");
       }
@@ -386,12 +433,12 @@ export function createCache(options?: { now?: () => number }): Cache {
           !Object.is(taken.errorTtl, errorTtl)
         ) {
           throw new TypeError(
-            `cache ${name}: the namespace is already taken with other options`,
+            `cache ${name}: the namespace is already taken with other options (a ttl that is a function must be the same function: keep it in a constant)`,
           );
         }
-        return known as Space<NotPromise<V>>;
+        return known as Space<Kept<V>>;
       }
-      const space = new Space<NotPromise<V>>(
+      const space = new Space<Kept<V>>(
         name,
         { max: options.max, ttl, errorTtl },
         now,

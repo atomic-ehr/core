@@ -52,10 +52,11 @@ import { createCache } from "@atomic-ehr/core/runtime";
 const cache = createCache();                       // one per context: ctx.cache
 
 // a namespace: a name, a size, and how long things are kept
+const notFoundForAMinute = (e: unknown) => (isNotFound(e) ? 60_000 : 0);   // a constant of the module
 const schemas = ctx.cache.namespace<FHIRSchema>("fhirschema.schemas", {
   max: 5000,
-  ttl: Infinity,                                   // a value: until evicted or cleared (the default)
-  errorTtl: (e) => (isNotFound(e) ? 60_000 : 0),   // "not found" for a minute; a failure is not kept
+  ttl: Infinity,                     // a value: until evicted or cleared (the default)
+  errorTtl: notFoundForAMinute,      // "not found" for a minute; a failure is not kept
 });
 
 const schema = await schemas.getOrSet(key, () => translate(ctx, url));   // loaded once
@@ -69,24 +70,32 @@ await schemas.clear();           // this namespace
 await ctx.cache.clear();         // every namespace
 ```
 
-Everything is asynchronous. Every method takes effect at once, before its promise is settled.
+Everything is asynchronous, and there is no synchronous way to read: what is read in an inner loop is not
+read from the cache there — it is built with the value it belongs to (what is computed from a schema node is
+a part of the cached schema) or taken once before the loop. Every method takes effect at once, before its
+promise is settled.
 
 Rules, the same for every namespace:
 
 - **Nothing is kept by a module.** A cache belongs to a context; two caches share nothing.
 - **A namespace has a name, and the name is its identity.** Taken again with the same options it is the same
-  namespace; with other options it is an error. Two namespaces share no keys.
+  namespace; with other options it is an error. Two namespaces share no keys. A `ttl` or `errorTtl` that is
+  a function is the same option only when it is the same function: keep it in a constant of the module, not
+  as an arrow written at the call.
 - **A name is a constant with the prefix of its package** (`fhirschema.schemas`) **and has one type of value**
   — the cache cannot check the type, the owner must. What changes — a package, a revision — goes into the key,
   never into the name: `clear` empties a namespace, it does not remove it.
 - **The same key at once is loaded once** — everyone waits for the same value (or the same error). This holds
-  from the first line of the loader: a key is in the air before its loader runs.
+  from the first line of the loader: a key is in the air before its loader runs, and a loader that throws
+  before it returns is a loader that rejects.
 - **A value is kept for `ttl`** — milliseconds, or a function of the value. The default is `Infinity`; `0` is
-  not kept.
+  not kept. A wrong `ttl` given to one `getOrSet` is an error of that call, before anything is loaded.
 - **An error is kept for `errorTtl`** — milliseconds, or a function of the error — and thrown again by
   `getOrSet` and `get` until it expires. The default is `0`: an error is not kept, the next call loads again.
-- **`undefined` is never kept**: it is what `get` answers for a key that is not there. A loader that answers
-  `undefined` is asked again next time. A miss that must be kept is a value of its own (`null`, `{ found: false }`).
+- **`undefined` is never kept**: it is what `get` answers for a key that is not there, and it is not a value
+  of a namespace by type — `namespace<Schema | undefined>` keeps `Schema`. A loader may answer `undefined`
+  (then `getOrSet` gives `V | undefined`) and is asked again next time. A miss that must be kept is a value
+  of its own: `{ found: false }`.
 - **After `clear`, `delete` or `deleteWhere` an old load does not write.** Its value goes to who asked; a
   call after it starts a new load. `set` while a key is being loaded wins: what was set stays.
 - **A promise is never kept** (by type and at run time): a rejected promise kept as a value would be an error

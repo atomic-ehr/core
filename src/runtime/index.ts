@@ -5,6 +5,7 @@
 
 export type {
   Cache,
+  Kept,
   LoadOptions,
   Namespace,
   NamespaceOptions,

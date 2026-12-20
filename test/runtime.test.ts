@@ -57,7 +57,12 @@ describe("cache: a namespace", () => {
     expect(await maybe.getOrSet("a", load)).toBeUndefined();
     expect(loaded).toBe(2);
     expect(await maybe.has("a")).toBe(false);
+    // @ts-expect-error undefined is not a value of a namespace: Schema | undefined keeps Schema
     await expect(maybe.set("a", undefined)).rejects.toThrow("undefined");
+    // A loader that may not know gives V | undefined; one that always knows gives V.
+    const known: string = await maybe.getOrSet("b", () => "B");
+    const unknown: string | undefined = await maybe.getOrSet("c", load);
+    expect([known, unknown]).toEqual(["B", undefined]);
   });
 
   test("the same key at once is loaded once", async () => {
@@ -392,18 +397,16 @@ describe("cache: review of 43d2da4", () => {
     expect(space.name).toBe("x");
   });
 
-  test("a load is out of the air before its value or its error is kept", async () => {
-    const cache = createCache();
+  test("a load is out of the air the moment its value or its error is kept", async () => {
+    // The clock is read when something is kept: nothing is in the air at that moment.
     const seen: number[] = [];
-    const inAir = () => {
-      seen.push(cache.stats()[0]?.inflight ?? -1);
-      return 1000;
-    };
-    const space = cache.namespace<number>("x", {
-      max: 2,
-      ttl: inAir,
-      errorTtl: inAir,
+    const cache = createCache({
+      now: () => {
+        seen.push(cache.stats()[0]?.inflight ?? -1);
+        return 0;
+      },
     });
+    const space = cache.namespace<number>("x", { max: 2, errorTtl: 1000 });
     await space.getOrSet("value", async () => 1);
     await expect(
       space.getOrSet("error", async () => {
@@ -411,8 +414,6 @@ describe("cache: review of 43d2da4", () => {
       }),
     ).rejects.toThrow("down");
     expect(seen).toEqual([0, 0]);
-    expect(await space.has("value")).toBe(true);
-    expect(await space.has("error")).toBe(true);
   });
 
   test("the defaults said out loud are the same options", () => {
@@ -428,6 +429,94 @@ describe("cache: review of 43d2da4", () => {
     expect(() => cache.namespace<number>("x", { max: 1, errorTtl: 1 })).toThrow(
       "other options",
     );
+  });
+});
+
+describe("cache: review of 89a68d4", () => {
+  test("a set made from the ttl function wins over the load that asked it", async () => {
+    const space = createCache().namespace<number>("x", { max: 10 });
+    const loaded = await space.getOrSet("k", () => 1, {
+      ttl: () => {
+        void space.set("k", 2);
+        return 10_000;
+      },
+    });
+    expect(loaded).toBe(1);
+    expect(await space.get("k")).toBe(2);
+  });
+
+  test("a delete made from the errorTtl function: the error is not kept", async () => {
+    const space = createCache().namespace<number>("x", { max: 10 });
+    await expect(
+      space.getOrSet(
+        "k",
+        async () => {
+          throw new Error("down");
+        },
+        {
+          errorTtl: () => {
+            void space.delete("k");
+            return 10_000;
+          },
+        },
+      ),
+    ).rejects.toThrow("down");
+    expect(await space.has("k")).toBe(false);
+  });
+
+  test("a ttl function that throws: the key is not left in the air", async () => {
+    const cache = createCache();
+    const space = cache.namespace<number>("x", { max: 10 });
+    await expect(
+      space.getOrSet("k", () => 1, {
+        ttl: () => {
+          throw new Error("bad ttl");
+        },
+      }),
+    ).rejects.toThrow("bad ttl");
+    expect(cache.stats()[0]?.inflight).toBe(0);
+    expect(await space.getOrSet("k", () => 2)).toBe(2);
+  });
+
+  test("a loader that throws before it returns is joined like one that rejects", async () => {
+    const space = createCache().namespace<number>("x", { max: 10 });
+    let loaded = 0;
+    const load = (): number => {
+      loaded++;
+      throw new Error("down");
+    };
+    const both = await Promise.allSettled([
+      space.getOrSet("k", load),
+      space.getOrSet("k", load),
+    ]);
+    expect(both.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(loaded).toBe(1);
+  });
+
+  test("a wrong ttl of one call is an error before the load, and on a hit too", async () => {
+    const space = createCache().namespace<number>("x", { max: 10 });
+    let loaded = 0;
+    const load = () => ++loaded;
+    await expect(space.getOrSet("k", load, { ttl: -5 })).rejects.toThrow(
+      "milliseconds",
+    );
+    await expect(
+      space.getOrSet("k", load, { errorTtl: Number.NaN }),
+    ).rejects.toThrow("milliseconds");
+    expect(loaded).toBe(0);
+    await space.set("k", 1);
+    await expect(space.getOrSet("k", load, { ttl: -5 })).rejects.toThrow(
+      "milliseconds",
+    );
+  });
+
+  test("a hit is of the type of the namespace, whatever the loader of this call gives", async () => {
+    const space = createCache().namespace<number | string>("x", { max: 10 });
+    await space.set("k", "kept");
+    const hit: number | string = await space.getOrSet("k", () => 1);
+    // @ts-expect-error the loader gives a number, the namespace may answer a string
+    const narrow: number = await space.getOrSet("k", () => 1);
+    expect([hit, narrow]).toEqual(["kept", "kept"]);
   });
 });
 
