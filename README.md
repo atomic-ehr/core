@@ -9,7 +9,7 @@ on one another: the **ports** of a context, its **cache**, and two functions tha
 no dependencies. See [docs/runtime.md](docs/runtime.md).
 
 ```ts
-import { answerRegion, createCache, type Ctx, derive, system } from "@atomic-ehr/core/runtime";
+import { createCache, type Ctx, derive, system } from "@atomic-ehr/core/runtime";
 
 // A library names the slice of the context it needs — and nothing else.
 async function translate(ctx: Ctx<"fcm", "cache">, url: string) { /* … */ }

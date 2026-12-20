@@ -47,42 +47,58 @@ the sources of the first run that used it. A miss of `Canonicals` is an error wi
 ## Cache
 
 ```ts
-import { answerRegion, createCache, objectRegion } from "@atomic-ehr/core/runtime";
+import { createCache } from "@atomic-ehr/core/runtime";
 
-// a region is a constant of the module that owns it
-const SHADOW  = objectRegion<SchemaNode, Shadow>("fhirschema.shadow");
-const SCHEMAS = answerRegion<FHIRSchema>("fhirschema.schemas", { max: 5000 });
+const cache = createCache();                       // one per context: ctx.cache
 
-const shadow = ctx.cache.objects(SHADOW);            // taken once, outside the loop
-shadow.get(node, buildShadow);                        // WeakMap: lives as long as the node
-
-await ctx.cache.answers(SCHEMAS).ask(key, async () => {
-  const schema = await translate(ctx, url);
-  return { value: schema, keep: schema !== undefined };   // a miss is not kept
+// a namespace: a name, a size, and how long things are kept
+const schemas = ctx.cache.namespace<FHIRSchema>("fhirschema.schemas", {
+  max: 5000,
+  ttl: Infinity,                                   // a value: until evicted or cleared (the default)
+  errorTtl: (e) => (isNotFound(e) ? 60_000 : 0),   // "not found" for a minute; a failure is not kept
 });
+
+const schema = await schemas.getOrSet(key, () => translate(ctx, url));   // loaded once
+
+await schemas.get(key);          // the value or undefined
+await schemas.set(key, value);
+await schemas.has(key);
+await schemas.delete(key);
+await schemas.deleteWhere((k) => k.startsWith(pkg));   // one package replaced
+await schemas.clear();           // this namespace
+await ctx.cache.clear();         // every namespace
 ```
 
-Rules, the same for every region:
+Everything is asynchronous. Every method takes effect at once, before its promise is settled.
+
+Rules, the same for every namespace:
 
 - **Nothing is kept by a module.** A cache belongs to a context; two caches share nothing.
-- **An error is never kept.** The next question asks again.
-- **An answer is kept only when its builder says `keep: true`.** Not known yet, a miss that may change, a
-  timeout — `keep: false`: given back, asked again next time.
-- **The same question at once is asked once** — everyone waits for the same answer (or the same error).
-- **After `flush()` an old question does not write.** Its answer goes to who asked; a question asked after
-  the flush is a new one. `flush(REGION)` does the same for one region, `drop(match)` for the keys it matches
-  (one package replaced). This holds from the first line of the builder: a question is in the air before its
-  builder runs.
-- **No region keeps a promise** (by type and at run time): a rejected promise kept as a value would be an
-  error kept forever. Asynchronous values go to an answer region, awaited in the builder.
-- **A region is of exactly one type**: a region of numbers is not accepted as a region of `unknown`.
-- **A region of answers has a size** (`max`); the least recently used answer goes first.
-- **The key is everything the answer depends on** — url, version, package, settings, the version of the
-  code that builds it. The cache cannot check this; the owner of the region must.
-- `stats()` — hits, misses, joined, size, in flight, by region.
+- **A namespace has a name, and the name is its identity.** Taken again with the same options it is the same
+  namespace; with other options it is an error. Two namespaces share no keys.
+- **The same key at once is loaded once** — everyone waits for the same value (or the same error). This holds
+  from the first line of the loader: a key is in the air before its loader runs.
+- **A value is kept for `ttl`** — milliseconds, or a function of the value. The default is `Infinity`; `0` is
+  not kept.
+- **An error is kept for `errorTtl`** — milliseconds, or a function of the error — and thrown again by
+  `getOrSet` and `get` until it expires. The default is `0`: an error is not kept, the next call loads again.
+- **`undefined` is never kept**: it is what `get` answers for a key that is not there. A loader that answers
+  `undefined` is asked again next time. A miss that must be kept is a value of its own (`null`, `{ found: false }`).
+- **After `clear`, `delete` or `deleteWhere` an old load does not write.** Its value goes to who asked; a
+  call after it starts a new load. `set` while a key is being loaded wins: what was set stays.
+- **A promise is never kept** (by type and at run time): a rejected promise kept as a value would be an error
+  kept for ever.
+- **A namespace has a size** (`max`); the least recently used key goes first. What has expired is forgotten
+  when it is asked for.
+- **The key is everything the value depends on** — url, version, package, settings, the version of the code
+  that builds it. The cache cannot check this; the owner of the namespace must.
+- `stats()` — hits, misses, joined, size, in flight, by namespace. `createCache({ now })` takes the clock.
 
-What cannot be computed again — an index of packages, a limit, the state of one run — is **not a cache**: it
-is not evicted and not flushed, and does not belong in `ctx.cache`.
+What cannot be loaded again — an index of packages, a limit, the state of one run — is **not a cache**: it
+is not evicted and not cleared, and does not belong in `ctx.cache`.
+
+A read costs a promise (about 90 ns against 5 ns of a `WeakMap`): what is read in an inner loop is taken
+from the cache once, before the loop, and kept in the state of the run.
 
 ## System and derive
 

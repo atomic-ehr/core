@@ -1,12 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  answerRegion,
-  type Ctx,
-  createCache,
-  derive,
-  objectRegion,
-  system,
-} from "../src/runtime";
+import { type Ctx, createCache, derive, system } from "../src/runtime";
 
 const defer = <T>() => {
   let resolve!: (value: T) => void;
@@ -18,362 +11,408 @@ const defer = <T>() => {
   return { promise, resolve, reject };
 };
 
-describe("cache: object regions", () => {
-  const SHADOW = objectRegion<object, { n: number }>("shadow");
+describe("cache: a namespace", () => {
+  const space = (options?: { ttl?: number; errorTtl?: number; max?: number }) =>
+    createCache().namespace<string>("schemas", { max: 100, ...options });
 
-  test("a value is built once per object and kept", () => {
-    const cache = createCache();
-    const region = cache.objects(SHADOW);
-    const node = {};
-    let built = 0;
-    const build = () => ({ n: ++built });
-    expect(region.get(node, build)).toBe(region.get(node, build));
-    expect(built).toBe(1);
-    expect(cache.objects(SHADOW)).toBe(region);
+  test("set, get, has, delete — all asynchronous", async () => {
+    const schemas = space();
+    expect(schemas.get("a")).toBeInstanceOf(Promise);
+    expect(await schemas.get("a")).toBeUndefined();
+    expect(await schemas.has("a")).toBe(false);
+    await schemas.set("a", "A");
+    expect(await schemas.get("a")).toBe("A");
+    expect(await schemas.has("a")).toBe(true);
+    expect(await schemas.delete("a")).toBe(true);
+    expect(await schemas.delete("a")).toBe(false);
+    expect(await schemas.get("a")).toBeUndefined();
   });
 
-  test("undefined is a value: kept, not built again", () => {
-    const region = createCache().objects(
-      objectRegion<object, undefined>("maybe"),
-    );
-    const node = {};
-    let built = 0;
-    const build = () => {
-      built++;
+  test("getOrSet loads once and keeps the value", async () => {
+    const schemas = space();
+    let loaded = 0;
+    const load = async () => `v${++loaded}`;
+    expect(await schemas.getOrSet("a", load)).toBe("v1");
+    expect(await schemas.getOrSet("a", load)).toBe("v1");
+    expect(await schemas.get("a")).toBe("v1");
+    expect(loaded).toBe(1);
+  });
+
+  test("a loader may answer without a promise", async () => {
+    const schemas = space();
+    expect(await schemas.getOrSet("a", () => "plain")).toBe("plain");
+    expect(await schemas.get("a")).toBe("plain");
+  });
+
+  test("undefined is given back and not kept: asked again next time", async () => {
+    const maybe = createCache().namespace<string | undefined>("maybe", {
+      max: 10,
+    });
+    let loaded = 0;
+    const load = async () => {
+      loaded++;
       return undefined;
     };
-    region.get(node, build);
-    region.get(node, build);
-    expect(built).toBe(1);
+    expect(await maybe.getOrSet("a", load)).toBeUndefined();
+    expect(await maybe.getOrSet("a", load)).toBeUndefined();
+    expect(loaded).toBe(2);
+    expect(await maybe.has("a")).toBe(false);
+    await expect(maybe.set("a", undefined)).rejects.toThrow("undefined");
   });
 
-  test("an error of the builder is thrown and not kept", () => {
-    const region = createCache().objects(SHADOW);
-    const node = {};
-    expect(() =>
-      region.get(node, () => {
-        throw new Error("no");
-      }),
-    ).toThrow("no");
-    expect(region.get(node, () => ({ n: 7 }))).toEqual({ n: 7 });
-  });
-
-  test("a promise is refused, at run time too", () => {
-    const region = createCache().objects(
-      objectRegion<object, unknown>("loose"),
-    );
-    expect(() => region.get({}, () => Promise.resolve(1))).toThrow(
-      "does not keep promises",
-    );
-  });
-
-  test("flush empties a region taken before it; two caches share nothing", () => {
-    const a = createCache();
-    const b = createCache();
-    const node = {};
-    const region = a.objects(SHADOW);
-    region.get(node, () => ({ n: 1 }));
-    expect(b.objects(SHADOW).get(node, () => ({ n: 2 }))).toEqual({ n: 2 });
-    a.flush();
-    expect(a.generation).toBe(1);
-    expect(region.get(node, () => ({ n: 3 }))).toEqual({ n: 3 });
-    expect(b.objects(SHADOW).get(node, () => ({ n: 9 }))).toEqual({ n: 2 });
-  });
-
-  test("two regions of one name are two regions", () => {
-    const cache = createCache();
-    const node = {};
-    cache.objects(SHADOW).get(node, () => ({ n: 1 }));
-    const other = objectRegion<object, { n: number }>("shadow");
-    expect(cache.objects(other).get(node, () => ({ n: 2 }))).toEqual({ n: 2 });
-  });
-});
-
-describe("cache: answer regions", () => {
-  const SCHEMAS = answerRegion<string>("schemas", { max: 2 });
-
-  test("a kept answer is not asked again", async () => {
-    const region = createCache().answers(SCHEMAS);
-    let asked = 0;
-    const build = async () => ({ value: `v${++asked}`, keep: true });
-    expect(await region.ask("a", build)).toBe("v1");
-    expect(await region.ask("a", build)).toBe("v1");
-    expect(asked).toBe(1);
-  });
-
-  test("keep: false is given back and asked again", async () => {
-    const region = createCache().answers(SCHEMAS);
-    let asked = 0;
-    const build = async () => ({ value: `v${++asked}`, keep: false });
-    expect(await region.ask("a", build)).toBe("v1");
-    expect(await region.ask("a", build)).toBe("v2");
-  });
-
-  test("an error is the error of everyone waiting, and is not kept", async () => {
-    const region = createCache().answers(SCHEMAS);
-    const gate = defer<{ value: string; keep: boolean }>();
-    let asked = 0;
-    const failing = () => {
-      asked++;
+  test("the same key at once is loaded once", async () => {
+    const schemas = space();
+    const gate = defer<string>();
+    let loaded = 0;
+    const load = () => {
+      loaded++;
       return gate.promise;
     };
-    const first = region.ask("a", failing);
-    const second = region.ask("a", failing);
-    gate.reject(new Error("down"));
-    await expect(first).rejects.toThrow("down");
-    await expect(second).rejects.toThrow("down");
-    expect(asked).toBe(1);
-    expect(
-      await region.ask("a", async () => ({ value: "ok", keep: true })),
-    ).toBe("ok");
+    const first = schemas.getOrSet("a", load);
+    const second = schemas.getOrSet("a", load);
+    gate.resolve("A");
+    expect(await Promise.all([first, second])).toEqual(["A", "A"]);
+    expect(loaded).toBe(1);
+    expect(createCache().stats()).toEqual([]);
   });
 
-  test("the same question at once is asked once", async () => {
-    const cache = createCache();
-    const region = cache.answers(SCHEMAS);
-    const gate = defer<{ value: string; keep: boolean }>();
-    let asked = 0;
-    const build = () => {
-      asked++;
-      return gate.promise;
+  test("the same key asked inside the loader, before its first await, starts no second load", async () => {
+    const schemas = space();
+    let loaded = 0;
+    let inner: Promise<string> | undefined;
+    const load = (): Promise<string> => {
+      loaded++;
+      if (loaded === 1) inner = schemas.getOrSet("a", load);
+      return Promise.resolve("A");
     };
-    const all = Promise.all([
-      region.ask("a", build),
-      region.ask("a", build),
-      region.ask("a", build),
-    ]);
-    gate.resolve({ value: "x", keep: true });
-    expect(await all).toEqual(["x", "x", "x"]);
-    expect(asked).toBe(1);
-    expect(cache.stats()).toEqual([
-      {
-        name: "schemas",
-        kind: "answers",
-        hits: 0,
-        misses: 1,
-        joined: 2,
-        size: 1,
-        inflight: 0,
-      },
-    ]);
+    expect(await schemas.getOrSet("a", load)).toBe("A");
+    expect(await inner).toBe("A");
+    expect(loaded).toBe(1);
   });
 
-  test("an answer that lands after flush goes to who asked and is not kept", async () => {
-    const cache = createCache();
-    const region = cache.answers(SCHEMAS);
-    const gate = defer<{ value: string; keep: boolean }>();
-    const old = region.ask("a", () => gate.promise);
-    cache.flush();
-    // The question asked after the flush is a new one: it does not wait for the old.
-    const fresh = region.ask("a", async () => ({ value: "new", keep: true }));
-    gate.resolve({ value: "old", keep: true });
-    expect(await old).toBe("old");
-    expect(await fresh).toBe("new");
-    expect(
-      await region.ask("a", async () => ({ value: "again", keep: true })),
-    ).toBe("new");
-  });
-
-  test("drop forgets the matching answers, also one in the air", async () => {
-    const region = createCache().answers(
-      answerRegion<string>("by-package", { max: 10 }),
-    );
-    await region.ask("own|a", async () => ({ value: "1", keep: true }));
-    await region.ask("core|b", async () => ({ value: "2", keep: true }));
-    const gate = defer<{ value: string; keep: boolean }>();
-    const flying = region.ask("own|c", () => gate.promise);
-    region.drop((key) => key.startsWith("own|"));
-    gate.resolve({ value: "3", keep: true });
-    expect(await flying).toBe("3");
-    let asked = 0;
-    const build = async () => ({ value: `n${++asked}`, keep: true });
-    expect(await region.ask("own|a", build)).toBe("n1");
-    expect(await region.ask("own|c", build)).toBe("n2");
-    expect(await region.ask("core|b", build)).toBe("2");
-  });
-
-  test("at most max answers: the least recently used goes first", async () => {
-    const region = createCache().answers(SCHEMAS);
+  test("at most max keys: the least recently used goes first", async () => {
+    const schemas = space({ max: 2 });
     const asked: string[] = [];
-    const build = (key: string) => async () => {
+    const load = (key: string) => async () => {
       asked.push(key);
-      return { value: key, keep: true };
+      return key;
     };
-    await region.ask("a", build("a"));
-    await region.ask("b", build("b"));
-    await region.ask("a", build("a")); // a is used last
-    await region.ask("c", build("c")); // b goes
-    await region.ask("a", build("a"));
-    await region.ask("b", build("b"));
+    await schemas.getOrSet("a", load("a"));
+    await schemas.getOrSet("b", load("b"));
+    await schemas.getOrSet("a", load("a")); // a is used last
+    await schemas.getOrSet("c", load("c")); // b goes
+    await schemas.getOrSet("a", load("a"));
+    await schemas.getOrSet("b", load("b"));
     expect(asked).toEqual(["a", "b", "c", "b"]);
   });
 
-  test("a builder that does not say keep, and a wrong region, are errors", async () => {
-    const cache = createCache();
-    await expect(
-      cache.answers(SCHEMAS).ask("a", (async () => "bare") as never),
-    ).rejects.toThrow("{ value, keep }");
-    expect(() => answerRegion("x", { max: 0 })).toThrow("positive integer");
-    expect(() => cache.answers(objectRegion("o") as never)).toThrow(
-      "answerRegion()",
-    );
-    expect(() => cache.objects(SCHEMAS as never)).toThrow("objectRegion()");
+  test("set over a kept key does not push another key out", async () => {
+    const schemas = space({ max: 2 });
+    await schemas.set("a", "A");
+    await schemas.set("b", "B");
+    await schemas.set("b", "B2");
+    expect(await schemas.get("a")).toBe("A");
+    expect(await schemas.get("b")).toBe("B2");
   });
 });
 
-describe("cache: review of 4d59997", () => {
-  const R = answerRegion<number>("review", { max: 4 });
-
-  test("flush or drop inside the builder, before its first await: the answer is not kept", async () => {
-    const cache = createCache();
-    const region = cache.answers(R);
-    expect(
-      await region.ask("x", async () => {
-        cache.flush();
-        return { value: 1, keep: true };
-      }),
-    ).toBe(1);
-    expect(await region.ask("x", async () => ({ value: 2, keep: true }))).toBe(
-      2,
-    );
-    expect(
-      await region.ask("y", async () => {
-        region.drop(() => true);
-        return { value: 1, keep: true };
-      }),
-    ).toBe(1);
-    expect(await region.ask("y", async () => ({ value: 2, keep: true }))).toBe(
-      2,
-    );
-  });
-
-  test("the same key asked inside the builder, before its first await, starts no second build", async () => {
-    const region = createCache().answers(R);
-    let built = 0;
-    const build = async (): Promise<{ value: number; keep: boolean }> => {
-      built++;
-      // Not awaited: a builder that awaits its own key waits for itself.
-      if (built === 1) void region.ask("x", build);
-      return { value: built, keep: true };
+describe("cache: errors", () => {
+  test("an error is the error of everyone waiting, and is not kept by default", async () => {
+    const schemas = createCache().namespace<string>("schemas", { max: 10 });
+    const gate = defer<string>();
+    let loaded = 0;
+    const load = () => {
+      loaded++;
+      return gate.promise;
     };
-    expect(await region.ask("x", build)).toBe(1);
-    expect(built).toBe(1);
+    const first = schemas.getOrSet("a", load);
+    const second = schemas.getOrSet("a", load);
+    gate.reject(new Error("down"));
+    const [one, two] = await Promise.allSettled([first, second]);
+    expect(one).toMatchObject({ status: "rejected" });
+    expect(two).toMatchObject({ status: "rejected" });
+    expect((one as PromiseRejectedResult).reason).toBe(
+      (two as PromiseRejectedResult).reason,
+    );
+    expect(loaded).toBe(1);
+    expect(await schemas.has("a")).toBe(false);
+    expect(await schemas.getOrSet("a", async () => "A")).toBe("A");
   });
 
-  test("a builder that throws before it returns a promise is an error of the ask, not kept", async () => {
-    const region = createCache().answers(R);
+  test("a loader that throws before it returns a promise is an error of the call, not kept", async () => {
+    const schemas = createCache().namespace<string>("schemas", { max: 10 });
     await expect(
-      region.ask("x", () => {
-        throw new Error("sync");
+      schemas.getOrSet("a", () => {
+        throw new Error("at once");
       }),
-    ).rejects.toThrow("sync");
-    expect(await region.ask("x", async () => ({ value: 2, keep: true }))).toBe(
-      2,
-    );
+    ).rejects.toThrow("at once");
+    expect(await schemas.getOrSet("a", async () => "A")).toBe("A");
   });
 
-  test("a promise as the value is refused and not kept — a rejected one is not kept for ever", async () => {
-    const region = createCache().answers(
-      answerRegion<unknown>("loose answers", { max: 4 }),
+  test("errorTtl keeps an error and throws it again until it expires", async () => {
+    let time = 1000;
+    const schemas = createCache({ now: () => time }).namespace<string>(
+      "schemas",
+      { max: 10, errorTtl: 500 },
     );
-    await expect(
-      region.ask("x", async () => ({
-        value: Promise.reject(new Error("oops")),
-        keep: true,
-      })),
-    ).rejects.toThrow("not a promise");
-    expect(await region.ask("x", async () => ({ value: 2, keep: true }))).toBe(
-      2,
-    );
-  });
-
-  test("flush of one region empties it and no other; the generation stays", async () => {
-    const cache = createCache();
-    const OTHER = answerRegion<number>("other", { max: 4 });
-    const one = cache.answers(R);
-    const other = cache.answers(OTHER);
-    await one.ask("x", async () => ({ value: 1, keep: true }));
-    await other.ask("x", async () => ({ value: 1, keep: true }));
-    const gate = defer<{ value: number; keep: boolean }>();
-    const flying = one.ask("y", () => gate.promise);
-    cache.flush(R);
-    gate.resolve({ value: 5, keep: true });
-    expect(await flying).toBe(5);
-    expect(cache.generation).toBe(0);
-    const again = async () => ({ value: 2, keep: true });
-    expect(await one.ask("x", again)).toBe(2);
-    expect(await one.ask("y", again)).toBe(2);
-    expect(await other.ask("x", again)).toBe(1);
-  });
-
-  test("a promise given to an object region is refused and its rejection is handled", async () => {
-    const region = createCache().objects(
-      objectRegion<object, unknown>("loose objects"),
-    );
-    // Who refuses a promise must take its rejection: an unhandled one ends the process.
-    const handlers: string[] = [];
-    const thenable = {
-      // biome-ignore lint/suspicious/noThenProperty: a thenable is what the test is about
-      then(_ok: unknown, fail: unknown) {
-        handlers.push(typeof fail);
-      },
+    let loaded = 0;
+    const load = async () => {
+      loaded++;
+      if (loaded === 1) throw new Error("down");
+      return "A";
     };
-    expect(() => region.get({}, () => thenable)).toThrow(
-      "does not keep promises",
-    );
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(handlers).toEqual(["function"]);
+    await expect(schemas.getOrSet("a", load)).rejects.toThrow("down");
+    time += 499;
+    await expect(schemas.getOrSet("a", load)).rejects.toThrow("down");
+    await expect(schemas.get("a")).rejects.toThrow("down");
+    expect(await schemas.has("a")).toBe(true);
+    expect(loaded).toBe(1);
+    time += 1;
+    expect(await schemas.has("a")).toBe(false);
+    expect(await schemas.getOrSet("a", load)).toBe("A");
+    expect(loaded).toBe(2);
   });
 
-  test("value and keep of an answer are read once: what is checked is what is kept and given", async () => {
-    const cache = createCache();
-    const region = cache.answers(R);
-    let reads = 0;
-    const first = await region.ask("x", async () => ({
-      get value() {
-        return ++reads;
+  test("errorTtl as a function: one error is kept, another is not", async () => {
+    const time = 0;
+    const schemas = createCache({ now: () => time }).namespace<string>(
+      "schemas",
+      {
+        max: 10,
+        errorTtl: (error) =>
+          (error as { code?: string }).code === "NOT_FOUND" ? 1000 : 0,
       },
-      keep: true,
-    }));
-    expect(first).toBe(1);
-    expect(reads).toBe(1);
-    expect(await region.ask("x", async () => ({ value: 9, keep: true }))).toBe(
-      1,
     );
+    let loaded = 0;
+    const fail = (code: string) => async () => {
+      loaded++;
+      throw Object.assign(new Error(code), { code });
+    };
+    await expect(schemas.getOrSet("a", fail("NOT_FOUND"))).rejects.toThrow();
+    await expect(schemas.getOrSet("a", fail("NOT_FOUND"))).rejects.toThrow();
+    expect(loaded).toBe(1);
+    await expect(schemas.getOrSet("b", fail("TIMEOUT"))).rejects.toThrow();
+    await expect(schemas.getOrSet("b", fail("TIMEOUT"))).rejects.toThrow();
+    expect(loaded).toBe(3);
+  });
 
-    // A getter that flushes: the flush is before the check, so the answer is not kept.
-    let keeps = 0;
+  test("set over a kept error replaces it", async () => {
+    const schemas = createCache().namespace<string>("schemas", {
+      max: 10,
+      errorTtl: 1000,
+    });
+    await expect(
+      schemas.getOrSet("a", async () => {
+        throw new Error("down");
+      }),
+    ).rejects.toThrow("down");
+    await schemas.set("a", "A");
+    expect(await schemas.get("a")).toBe("A");
+  });
+});
+
+describe("cache: ttl", () => {
+  test("a value is kept for ttl; by default until it is cleared", async () => {
+    let time = 0;
+    const cache = createCache({ now: () => time });
+    const short = cache.namespace<string>("short", { max: 10, ttl: 100 });
+    const forever = cache.namespace<string>("forever", { max: 10 });
+    await short.set("a", "A");
+    await forever.set("a", "A");
+    time = 99;
+    expect(await short.get("a")).toBe("A");
+    time = 100;
+    expect(await short.get("a")).toBeUndefined();
+    expect(await short.has("a")).toBe(false);
+    time = 1e12;
+    expect(await forever.get("a")).toBe("A");
+  });
+
+  test("ttl as a function of the value; ttl of one call wins; 0 is not kept", async () => {
+    let time = 0;
+    const schemas = createCache({ now: () => time }).namespace<string>(
+      "schemas",
+      { max: 10, ttl: (value) => (value === "miss" ? 10 : 1000) },
+    );
+    await schemas.getOrSet("found", async () => "hit");
+    await schemas.getOrSet("lost", async () => "miss");
+    await schemas.getOrSet("once", async () => "hit", { ttl: 0 });
+    await schemas.set("brief", "hit", { ttl: 5 });
+    expect(await schemas.has("once")).toBe(false);
+    time = 5;
+    expect(await schemas.has("brief")).toBe(false);
+    time = 10;
+    expect(await schemas.has("lost")).toBe(false);
+    expect(await schemas.has("found")).toBe(true);
+  });
+
+  test("a ttl that is not milliseconds is an error, and nothing is kept", async () => {
+    const cache = createCache();
+    expect(() => cache.namespace("x", { max: 1, ttl: -1 })).toThrow(
+      "milliseconds",
+    );
+    expect(() =>
+      cache.namespace("y", { max: 1, errorTtl: Number.NaN }),
+    ).toThrow("milliseconds");
+    const schemas = cache.namespace<string>("schemas", {
+      max: 10,
+      ttl: () => -5,
+    });
+    await expect(schemas.getOrSet("a", async () => "A")).rejects.toThrow(
+      "milliseconds",
+    );
+    expect(await schemas.has("a")).toBe(false);
+  });
+});
+
+describe("cache: clear and delete against a load in the air", () => {
+  test("a value that lands after clear goes to who asked and is not kept", async () => {
+    const cache = createCache();
+    const schemas = cache.namespace<string>("schemas", { max: 10 });
+    const gate = defer<string>();
+    const asked = schemas.getOrSet("a", () => gate.promise);
+    await cache.clear();
+    gate.resolve("old");
+    expect(await asked).toBe("old");
+    expect(await schemas.has("a")).toBe(false);
+    expect(await schemas.getOrSet("a", async () => "new")).toBe("new");
+  });
+
+  test("an error that lands after clear is not kept, whatever errorTtl says", async () => {
+    const schemas = createCache().namespace<string>("schemas", {
+      max: 10,
+      errorTtl: 1000,
+    });
+    const gate = defer<string>();
+    const asked = schemas.getOrSet("a", () => gate.promise);
+    await schemas.clear();
+    gate.reject(new Error("down"));
+    await expect(asked).rejects.toThrow("down");
+    expect(await schemas.has("a")).toBe(false);
+  });
+
+  test("clear or delete inside the loader, before its first await: the value is not kept", async () => {
+    const schemas = createCache().namespace<string>("schemas", { max: 10 });
     expect(
-      await region.ask("y", async () => ({
-        get value() {
-          cache.flush();
-          return 5;
-        },
-        get keep() {
-          keeps++;
-          return true;
-        },
-      })),
-    ).toBe(5);
-    expect(keeps).toBe(1);
-    expect(await region.ask("y", async () => ({ value: 6, keep: true }))).toBe(
-      6,
+      await schemas.getOrSet("a", () => {
+        void schemas.clear();
+        return "A";
+      }),
+    ).toBe("A");
+    expect(await schemas.has("a")).toBe(false);
+    expect(
+      await schemas.getOrSet("b", () => {
+        void schemas.delete("b");
+        return "B";
+      }),
+    ).toBe("B");
+    expect(await schemas.has("b")).toBe(false);
+  });
+
+  test("deleteWhere forgets the matching keys, also one in the air", async () => {
+    const schemas = createCache().namespace<string>("schemas", { max: 10 });
+    await schemas.set("pkg1|a", "A");
+    await schemas.set("pkg2|a", "A");
+    const gate = defer<string>();
+    const asked = schemas.getOrSet("pkg1|b", () => gate.promise);
+    expect(await schemas.deleteWhere((key) => key.startsWith("pkg1|"))).toBe(1);
+    gate.resolve("B");
+    expect(await asked).toBe("B");
+    expect(await schemas.has("pkg1|a")).toBe(false);
+    expect(await schemas.has("pkg1|b")).toBe(false);
+    expect(await schemas.has("pkg2|a")).toBe(true);
+  });
+
+  test("set while the key is being loaded: what was set stays", async () => {
+    const schemas = createCache().namespace<string>("schemas", { max: 10 });
+    const gate = defer<string>();
+    const asked = schemas.getOrSet("a", () => gate.promise);
+    await schemas.set("a", "set");
+    gate.resolve("loaded");
+    expect(await asked).toBe("loaded");
+    expect(await schemas.get("a")).toBe("set");
+  });
+});
+
+describe("cache: namespaces", () => {
+  test("two namespaces share no keys; clear of one leaves the other", async () => {
+    const cache = createCache();
+    const schemas = cache.namespace<string>("fhirschema.schemas", { max: 10 });
+    const parsed = cache.namespace<string>("fhirpath.parsed", { max: 10 });
+    await schemas.set("a", "schema");
+    await parsed.set("a", "ast");
+    expect(await schemas.get("a")).toBe("schema");
+    expect(await parsed.get("a")).toBe("ast");
+    await schemas.clear();
+    expect(await schemas.has("a")).toBe(false);
+    expect(await parsed.get("a")).toBe("ast");
+    await cache.clear();
+    expect(await parsed.has("a")).toBe(false);
+  });
+
+  test("the name is the identity: taken again it is the same; with other options it is an error", () => {
+    const cache = createCache();
+    const ttl = () => 5;
+    const first = cache.namespace<string>("schemas", { max: 10, ttl });
+    expect(cache.namespace<string>("schemas", { max: 10, ttl })).toBe(first);
+    expect(() => cache.namespace<string>("schemas", { max: 11, ttl })).toThrow(
+      "other options",
+    );
+    expect(() =>
+      cache.namespace<string>("schemas", { max: 10, ttl: () => 5 }),
+    ).toThrow("other options");
+  });
+
+  test("two caches share nothing", async () => {
+    const a = createCache().namespace<string>("schemas", { max: 10 });
+    const b = createCache().namespace<string>("schemas", { max: 10 });
+    await a.set("k", "A");
+    expect(await b.get("k")).toBeUndefined();
+  });
+
+  test("a namespace without a name or a size is an error", () => {
+    const cache = createCache();
+    expect(() => cache.namespace("", { max: 1 })).toThrow("has a name");
+    expect(() => cache.namespace("x", { max: 0 })).toThrow("positive integer");
+    expect(() => cache.namespace("x", undefined as never)).toThrow(
+      "positive integer",
     );
   });
 
-  test("a region is of one type: it is not taken as a region of another", () => {
+  test("a promise is refused as a value, by type and at run time", async () => {
     const cache = createCache();
-    // @ts-expect-error a region of numbers is not a region of unknown
-    cache.answers<unknown>(R);
-    const NODES = objectRegion<{ a: 1 }, number>("nodes");
-    // @ts-expect-error a region of numbers is not a region of unknown
-    cache.objects<{ a: 1 }, unknown>(NODES);
-    // @ts-expect-error a region keyed by { a: 1 } is not a region keyed by any object
-    cache.objects<object, number>(NODES);
-    // @ts-expect-error an answer region does not keep promises
-    const P: ReturnType<typeof answerRegion<Promise<number>>> = R;
-    expect(P).toBe(R as never);
+    // @ts-expect-error a namespace of promises has no value to set
+    cache.namespace<Promise<string>>("p", { max: 1 }).set("a", "x");
+    const loose = cache.namespace<unknown>("loose", { max: 10 });
+    await expect(
+      loose.set("a", Promise.reject(new Error("kept for ever"))),
+    ).rejects.toThrow("a promise is not kept");
+    expect(await loose.has("a")).toBe(false);
+  });
+
+  test("a key that is not a string is an error", async () => {
+    const schemas = createCache().namespace<string>("schemas", { max: 10 });
+    await expect(schemas.get(1 as never)).rejects.toThrow("must be a string");
+    await expect(
+      schemas.getOrSet({} as never, async () => "A"),
+    ).rejects.toThrow("must be a string");
+  });
+
+  test("stats: hits, misses, joined, size, in flight — by namespace", async () => {
+    const cache = createCache();
+    const schemas = cache.namespace<string>("schemas", { max: 10 });
+    const gate = defer<string>();
+    const first = schemas.getOrSet("a", () => gate.promise);
+    const second = schemas.getOrSet("a", () => gate.promise);
+    expect(cache.stats()).toEqual([
+      { name: "schemas", hits: 0, misses: 1, joined: 1, size: 0, inflight: 1 },
+    ]);
+    gate.resolve("A");
+    await Promise.all([first, second]);
+    await schemas.get("a");
+    expect(cache.stats()).toEqual([
+      { name: "schemas", hits: 1, misses: 1, joined: 1, size: 1, inflight: 0 },
+    ]);
   });
 });
 

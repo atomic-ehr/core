@@ -1,121 +1,97 @@
 /**
- * The cache of a context: what can be computed again is kept here, by the one who computes
- * it, under rules that are the same for everyone.
+ * The cache of a context: what can be loaded again is kept here, by the one who loads it,
+ * under rules that are the same for everyone.
  *
  *  - Nothing is kept by a module: a cache belongs to a context (`ctx.cache`).
- *  - An error is never kept. An answer is kept only when its builder says so (`keep`).
- *  - The same question asked twice at once is asked once.
- *  - After `flush()` (or `drop`) a question asked before it does not write its answer.
- *  - A region of answers has a size; the least recently used answer goes first.
+ *  - A cache is split into namespaces; each has a size (`max`) and its own lifetimes.
+ *  - Everything is asynchronous: `get`, `set`, `has`, `delete`, `clear`, `getOrSet`.
+ *  - `getOrSet` loads a key once: the same key asked twice at once is loaded once.
+ *  - A value is kept for `ttl` (by default until it is evicted or cleared); an error is kept
+ *    for `errorTtl` (by default not kept at all); `undefined` is never kept.
+ *  - After `clear` or `delete` a load that started before it does not write.
  *
- * What cannot be computed again — an index, a counter, the state of one run — is not a
- * cache and does not belong here.
+ * What cannot be loaded again — an index, a counter, the state of one run — is not a cache
+ * and does not belong here.
  */
 
-declare const types: unique symbol;
-
-/** A value that is not a promise: a region keeps values, never promises. */
+/** A value that is not a promise: a cache keeps values, never promises. */
 export type NotPromise<V> = V extends PromiseLike<unknown> ? never : V;
 
-/** A region of values kept by an object (a schema node): it lives as long as the object. */
-export interface ObjectRegionDef<K extends object, V> {
-  readonly kind: "objects";
-  readonly name: string;
-  /** Not there at run time: makes the region of exactly one type of key and of value. */
-  readonly [types]?: (key: K, value: V) => [K, V];
+/**
+ * How long something is kept, in milliseconds: a number, or a function of what is kept.
+ * `0` — not kept; `Infinity` — until it is evicted or cleared.
+ */
+export type Ttl<T> = number | ((of: T) => number);
+
+export interface NamespaceOptions<V> {
+  /** How many keys are kept; the least recently used goes first. */
+  max: number;
+  /** How long a value is kept. Default: `Infinity`. */
+  ttl?: Ttl<V>;
+  /** How long an error of the loader is kept and thrown again. Default: `0` — not kept. */
+  errorTtl?: Ttl<unknown>;
 }
 
-/** A region of answers kept by a string made of everything the answer depends on. */
-export interface AnswerRegionDef<V> {
-  readonly kind: "answers";
-  readonly name: string;
-  /** How many answers are kept; the least recently used goes first. */
-  readonly max: number;
-  /** Not there at run time: makes the region of exactly one type of value. */
-  readonly [types]?: (value: V) => V;
+/** For one call, instead of what the namespace says. */
+export interface LoadOptions<V> {
+  ttl?: Ttl<V>;
+  errorTtl?: Ttl<unknown>;
 }
 
 /**
- * Declares a region of values kept by an object. A region is a constant of the module that
- * owns it; its identity is the object, the name is for `stats()`.
+ * One namespace of a cache. Every method takes effect at once, before its promise is
+ * settled; the promise is there so that a namespace may one day be kept outside the process.
  */
-export function objectRegion<K extends object, V>(
-  name: string,
-): ObjectRegionDef<K, NotPromise<V>> {
-  return Object.freeze({ kind: "objects", name }) as ObjectRegionDef<
-    K,
-    NotPromise<V>
-  >;
-}
-
-/** Declares a region of answers kept by a string key, at most `max` of them. */
-export function answerRegion<V>(
-  name: string,
-  options: { max: number },
-): AnswerRegionDef<NotPromise<V>> {
-  if (!Number.isInteger(options?.max) || options.max < 1) {
-    throw new TypeError(
-      `cache region ${name}: max must be a positive integer, got ${String(options?.max)}`,
-    );
-  }
-  return Object.freeze({
-    kind: "answers",
-    name,
-    max: options.max,
-  }) as AnswerRegionDef<NotPromise<V>>;
-}
-
-/** Any region, whatever it keeps. */
-export type RegionDef = ObjectRegionDef<any, any> | AnswerRegionDef<any>;
-
-export interface ObjectRegion<K extends object, V> {
-  /** The value kept for `key`, or the one `build` gives — kept unless `build` throws. */
-  get(key: K, build: (key: K) => V): V;
-}
-
-/** What a builder answers: the value, and whether it is final and may be kept. */
-export interface Answer<V> {
-  value: V;
-  /** `false` — not known yet, a miss that may change, a timeout: given back, not kept. */
-  keep: boolean;
-}
-
-export interface AnswerRegion<V> {
+export interface Namespace<V> {
+  readonly name: string;
+  /** The value kept for `key`, or `undefined`. A kept error is thrown. */
+  get(key: string): Promise<V | undefined>;
+  /** Keeps `value`. A load of the same key that is in the air does not write over it. */
+  set(key: string, value: V, options?: { ttl?: Ttl<V> }): Promise<void>;
+  /** Whether a value or an error is kept for `key`. */
+  has(key: string): Promise<boolean>;
+  /** Forgets `key`; a load of it that is in the air is not kept. Answers whether it was kept. */
+  delete(key: string): Promise<boolean>;
+  /** Forgets the keys that match (one package replaced). Answers how many were kept. */
+  deleteWhere(match: (key: string) => boolean): Promise<number>;
+  /** Forgets everything of this namespace. */
+  clear(): Promise<void>;
   /**
-   * The answer kept for `key`; or the one being built for it right now; or the one `build`
-   * gives. An error of `build` is the error of everyone waiting, and is not kept.
+   * The value kept for `key`; or the one being loaded for it right now; or the one `load`
+   * gives. `undefined` is given back and not kept. An error of `load` is the error of
+   * everyone waiting, and is kept only for `errorTtl`.
    */
-  ask(key: string, build: () => Promise<Answer<V>>): Promise<V>;
-  /** Forgets the answers whose key matches; one being built for such a key is not kept. */
-  drop(match: (key: string) => boolean): void;
+  getOrSet(
+    key: string,
+    load: () => V | PromiseLike<V>,
+    options?: LoadOptions<V>,
+  ): Promise<V>;
 }
 
-export interface RegionStats {
+export interface NamespaceStats {
   name: string;
-  kind: "objects" | "answers";
   hits: number;
   misses: number;
-  /** Answers: asked while the same question was being built. */
-  joined?: number;
-  /** Answers: kept now. */
-  size?: number;
-  /** Answers: being built now. */
-  inflight?: number;
+  /** Asked while the same key was being loaded. */
+  joined: number;
+  /** Kept now (what has expired and was not asked since is counted). */
+  size: number;
+  /** Being loaded now. */
+  inflight: number;
 }
 
 export interface Cache {
-  objects<K extends object, V>(
-    region: ObjectRegionDef<K, V>,
-  ): ObjectRegion<K, V>;
-  answers<V>(region: AnswerRegionDef<V>): AnswerRegion<V>;
   /**
-   * Forgets everything — or, given a region, what that region keeps. A region taken before
-   * stays usable, and is empty. An answer being built is given to who asked, and not kept.
+   * The namespace of this name. The name is its identity: taken again with the same options
+   * it is the same namespace, with other options it is an error.
    */
-  flush(region?: RegionDef): void;
-  /** How many times everything was flushed. */
-  readonly generation: number;
-  stats(): RegionStats[];
+  namespace<V>(
+    name: string,
+    options: NamespaceOptions<NotPromise<V>>,
+  ): Namespace<NotPromise<V>>;
+  /** Forgets everything of every namespace. A namespace taken before stays usable. */
+  clear(): Promise<void>;
+  stats(): NamespaceStats[];
 }
 
 const isThenable = (value: unknown): boolean =>
@@ -123,79 +99,103 @@ const isThenable = (value: unknown): boolean =>
   value !== null &&
   typeof (value as { then?: unknown }).then === "function";
 
-class Objects<K extends object, V> implements ObjectRegion<K, V> {
-  private map = new WeakMap<K, V>();
-  hits = 0;
-  misses = 0;
-  constructor(readonly name: string) {}
+const isTtl = (ms: unknown): ms is number =>
+  typeof ms === "number" && !Number.isNaN(ms) && ms >= 0;
 
-  get(key: K, build: (key: K) => V): V {
-    const map = this.map;
-    const known = map.get(key);
-    if (known !== undefined || map.has(key)) {
-      this.hits++;
-      return known as V;
-    }
-    this.misses++;
-    const value = build(key);
-    if (isThenable(value)) {
-      // Refused here: its own rejection is not reported a second time.
-      Promise.resolve(value).then(undefined, () => {});
-      throw new TypeError(
-        `cache region ${this.name}: an object region does not keep promises — use an answer region`,
-      );
-    }
-    // Flushed while it was built: the value is given back, not kept.
-    if (this.map === map) map.set(key, value);
-    return value;
-  }
-
-  reset(): void {
-    this.map = new WeakMap();
-  }
-
-  stats(): RegionStats {
-    return {
-      name: this.name,
-      kind: "objects",
-      hits: this.hits,
-      misses: this.misses,
-    };
-  }
+interface Entry<V> {
+  failed: boolean;
+  value: V | undefined;
+  error: unknown;
+  /** The time it is kept until; `Infinity` — until evicted or cleared. */
+  expires: number;
 }
 
 interface Flight<V> {
   promise: Promise<V>;
-  /** Flushed or dropped while in the air: the answer goes to who asked, and is not kept. */
+  /** Cleared, deleted or set while in the air: the value goes to who asked, and is not kept. */
   stale: boolean;
 }
 
-class Answers<V> implements AnswerRegion<V> {
-  private store = new Map<string, V>();
+class Space<V> implements Namespace<V> {
+  private store = new Map<string, Entry<V>>();
   private inflight = new Map<string, Flight<V>>();
   hits = 0;
   misses = 0;
   joined = 0;
   constructor(
     readonly name: string,
-    readonly max: number,
+    readonly options: NamespaceOptions<V>,
+    private readonly now: () => number,
   ) {}
 
-  ask(key: string, build: () => Promise<Answer<V>>): Promise<V> {
-    if (typeof key !== "string") {
+  async get(key: string): Promise<V | undefined> {
+    const entry = this.live(key);
+    if (!entry) {
+      this.misses++;
+      return undefined;
+    }
+    return this.hit(key, entry);
+  }
+
+  async set(key: string, value: V, options?: { ttl?: Ttl<V> }): Promise<void> {
+    this.check(key);
+    if (value === undefined) {
       throw new TypeError(
-        `cache region ${this.name}: the key must be a string, got ${typeof key}`,
+        `cache ${this.name}: undefined is not kept — it is what get answers for a key that is not there`,
       );
     }
-    const store = this.store;
-    if (store.has(key)) {
-      const value = store.get(key) as V;
-      // Used last: moved to the end, so it is the last to go.
-      store.delete(key);
-      store.set(key, value);
-      this.hits++;
-      return Promise.resolve(value);
+    if (isThenable(value)) {
+      // A promise kept as a value would keep its rejection for ever. Its own rejection is
+      // not reported a second time.
+      Promise.resolve(value).then(undefined, () => {});
+      throw new TypeError(
+        `cache ${this.name}: a promise is not kept — await it and keep its value`,
+      );
     }
+    const ttl = this.ttlOf("ttl", options?.ttl ?? this.options.ttl, value);
+    this.ground(key);
+    this.store.delete(key);
+    if (ttl > 0) this.keep(key, value, undefined, false, ttl);
+  }
+
+  async has(key: string): Promise<boolean> {
+    return this.live(key) !== undefined;
+  }
+
+  async delete(key: string): Promise<boolean> {
+    const kept = this.live(key) !== undefined;
+    this.store.delete(key);
+    this.ground(key);
+    return kept;
+  }
+
+  async deleteWhere(match: (key: string) => boolean): Promise<number> {
+    let kept = 0;
+    for (const key of [...this.store.keys()]) {
+      if (!match(key)) continue;
+      if (this.live(key)) kept++;
+      this.store.delete(key);
+    }
+    for (const key of [...this.inflight.keys()]) {
+      if (match(key)) this.ground(key);
+    }
+    return kept;
+  }
+
+  async clear(): Promise<void> {
+    this.reset();
+  }
+
+  async getOrSet(
+    key: string,
+    load: () => V | PromiseLike<V>,
+    options?: LoadOptions<V>,
+  ): Promise<V> {
+    if (typeof load !== "function") {
+      throw new TypeError(`cache ${this.name}: getOrSet takes a loader`);
+    }
+    const entry = this.live(key);
+    if (entry) return this.hit(key, entry) as V;
     const flying = this.inflight.get(key);
     if (flying) {
       this.joined++;
@@ -211,69 +211,41 @@ class Answers<V> implements AnswerRegion<V> {
       }),
       stale: false,
     };
-    // In the air before the builder runs: a flush, a drop or the same question asked from
-    // inside the builder — before its first await — meets this flight.
+    // In the air before the loader runs: a clear, a delete or the same key asked from inside
+    // the loader — before its first await — meets this flight.
     const inflight = this.inflight;
     inflight.set(key, flight);
     const landed = () => {
       if (inflight.get(key) === flight) inflight.delete(key);
     };
     flight.promise.then(landed, landed);
-    this.build(key, flight, build).then(land, crash);
+    this.load(key, flight, load, options).then(land, crash);
     return flight.promise;
   }
 
-  private async build(
+  private async load(
     key: string,
     flight: Flight<V>,
-    build: () => Promise<Answer<V>>,
+    load: () => V | PromiseLike<V>,
+    options: LoadOptions<V> | undefined,
   ): Promise<V> {
-    const answer = await build();
-    if (answer === null || typeof answer !== "object" || !("value" in answer)) {
-      throw new TypeError(
-        `cache region ${this.name}: a builder answers { value, keep }`,
+    let value: V;
+    try {
+      value = await load();
+    } catch (error) {
+      const ttl = this.ttlOf(
+        "errorTtl",
+        options?.errorTtl ?? this.options.errorTtl ?? 0,
+        error,
       );
+      if (ttl > 0 && !flight.stale) this.keep(key, undefined, error, true, ttl);
+      throw error;
     }
-    // Read once, before anything is checked: what is checked is what is kept and given,
-    // and a getter that flushes has flushed by the time `stale` is read.
-    const keep = answer.keep;
-    const value = answer.value;
-    if (typeof keep !== "boolean") {
-      throw new TypeError(
-        `cache region ${this.name}: a builder answers { value, keep }`,
-      );
-    }
-    if (isThenable(value)) {
-      // A promise kept as an answer would keep its rejection for ever. Its own rejection is
-      // not reported a second time.
-      Promise.resolve(value).then(undefined, () => {});
-      throw new TypeError(
-        `cache region ${this.name}: an answer is a value, not a promise — await it in the builder`,
-      );
-    }
-    if (keep && !flight.stale) this.put(key, value);
+    // Not known: given back, asked again next time.
+    if (value === undefined) return value;
+    const ttl = this.ttlOf("ttl", options?.ttl ?? this.options.ttl, value);
+    if (ttl > 0 && !flight.stale) this.keep(key, value, undefined, false, ttl);
     return value;
-  }
-
-  private put(key: string, value: V): void {
-    const store = this.store;
-    // The key is not there: a kept answer is a hit, and a key has one flight at a time.
-    if (store.size >= this.max) {
-      const oldest = store.keys().next();
-      if (!oldest.done) store.delete(oldest.value);
-    }
-    store.set(key, value);
-  }
-
-  drop(match: (key: string) => boolean): void {
-    for (const key of [...this.store.keys()]) {
-      if (match(key)) this.store.delete(key);
-    }
-    for (const [key, flight] of [...this.inflight]) {
-      if (!match(key)) continue;
-      flight.stale = true;
-      this.inflight.delete(key);
-    }
   }
 
   reset(): void {
@@ -282,10 +254,9 @@ class Answers<V> implements AnswerRegion<V> {
     this.inflight = new Map();
   }
 
-  stats(): RegionStats {
+  stats(): NamespaceStats {
     return {
       name: this.name,
-      kind: "answers",
       hits: this.hits,
       misses: this.misses,
       joined: this.joined,
@@ -293,56 +264,132 @@ class Answers<V> implements AnswerRegion<V> {
       inflight: this.inflight.size,
     };
   }
+
+  private check(key: string): void {
+    if (typeof key !== "string") {
+      throw new TypeError(
+        `cache ${this.name}: the key must be a string, got ${typeof key}`,
+      );
+    }
+  }
+
+  /** What is kept for `key` and has not expired. What has expired is forgotten here. */
+  private live(key: string): Entry<V> | undefined {
+    this.check(key);
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (entry.expires <= this.now()) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry;
+  }
+
+  private hit(key: string, entry: Entry<V>): V | undefined {
+    // Used last: moved to the end, so it is the last to go.
+    this.store.delete(key);
+    this.store.set(key, entry);
+    this.hits++;
+    if (entry.failed) throw entry.error;
+    return entry.value;
+  }
+
+  private keep(
+    key: string,
+    value: V | undefined,
+    error: unknown,
+    failed: boolean,
+    ttl: number,
+  ): void {
+    const store = this.store;
+    store.delete(key);
+    if (store.size >= this.options.max) {
+      const oldest = store.keys().next();
+      if (!oldest.done) store.delete(oldest.value);
+    }
+    store.set(key, { failed, value, error, expires: this.now() + ttl });
+  }
+
+  /** A load of `key` that is in the air will not be kept, and the next ask starts a new one. */
+  private ground(key: string): void {
+    const flight = this.inflight.get(key);
+    if (!flight) return;
+    flight.stale = true;
+    this.inflight.delete(key);
+  }
+
+  private ttlOf<T>(what: string, ttl: Ttl<T> | undefined, of: T): number {
+    const ms =
+      ttl === undefined
+        ? Number.POSITIVE_INFINITY
+        : typeof ttl === "function"
+          ? ttl(of)
+          : ttl;
+    if (!isTtl(ms)) {
+      throw new TypeError(
+        `cache ${this.name}: ${what} must be milliseconds, 0 or more, got ${String(ms)}`,
+      );
+    }
+    return ms;
+  }
 }
 
-/** A cache of one context. Two caches share nothing. */
-export function createCache(): Cache {
-  let generation = 0;
-  // By the region itself, not by its name: two copies of a package do not share a region.
-  const regions = new Map<object, Objects<any, any> | Answers<any>>();
+const isTtlOption = (ttl: unknown): boolean =>
+  ttl === undefined || typeof ttl === "function" || isTtl(ttl);
+
+/**
+ * A cache of one context. Two caches share nothing.
+ * @param options.now The clock the lifetimes are counted by, in milliseconds. Default: `Date.now`.
+ */
+export function createCache(options?: { now?: () => number }): Cache {
+  const now = options?.now ?? (() => Date.now());
+  const spaces = new Map<string, Space<any>>();
 
   return {
-    objects<K extends object, V>(
-      region: ObjectRegionDef<K, V>,
-    ): ObjectRegion<K, V> {
-      if (region?.kind !== "objects") {
+    namespace<V>(
+      name: string,
+      options: NamespaceOptions<NotPromise<V>>,
+    ): Namespace<NotPromise<V>> {
+      if (typeof name !== "string" || name === "") {
+        throw new TypeError("cache: a namespace has a name");
+      }
+      if (!Number.isInteger(options?.max) || options.max < 1) {
         throw new TypeError(
-          "cache.objects takes a region made by objectRegion()",
+          `cache ${name}: max must be a positive integer, got ${String(options?.max)}`,
         );
       }
-      let state = regions.get(region);
-      if (!state) {
-        state = new Objects<K, V>(region.name);
-        regions.set(region, state);
-      }
-      return state as Objects<K, V>;
-    },
-    answers<V>(region: AnswerRegionDef<V>): AnswerRegion<V> {
-      if (region?.kind !== "answers") {
+      if (!isTtlOption(options.ttl) || !isTtlOption(options.errorTtl)) {
         throw new TypeError(
-          "cache.answers takes a region made by answerRegion()",
+          `cache ${name}: ttl and errorTtl are milliseconds, 0 or more, or a function`,
         );
       }
-      let state = regions.get(region);
-      if (!state) {
-        state = new Answers<V>(region.name, region.max);
-        regions.set(region, state);
+      const known = spaces.get(name);
+      if (known) {
+        const taken = known.options;
+        if (
+          taken.max !== options.max ||
+          !Object.is(taken.ttl, options.ttl) ||
+          !Object.is(taken.errorTtl, options.errorTtl)
+        ) {
+          throw new TypeError(
+            `cache ${name}: the namespace is already taken with other options`,
+          );
+        }
+        return known as Space<NotPromise<V>>;
       }
-      return state as Answers<V>;
+      const space = new Space<NotPromise<V>>(
+        name,
+        { max: options.max, ttl: options.ttl, errorTtl: options.errorTtl },
+        now,
+      );
+      spaces.set(name, space);
+      return space;
     },
-    flush(region?: RegionDef): void {
-      if (region !== undefined) {
-        regions.get(region)?.reset();
-        return;
-      }
-      generation++;
-      for (const state of regions.values()) state.reset();
+    async clear(): Promise<void> {
+      for (const space of spaces.values()) space.reset();
     },
-    get generation(): number {
-      return generation;
-    },
-    stats(): RegionStats[] {
-      return [...regions.values()].map((state) => state.stats());
+    stats(): NamespaceStats[] {
+      return [...spaces.values()].map((space) => space.stats());
     },
   };
 }

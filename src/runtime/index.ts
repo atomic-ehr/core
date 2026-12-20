@@ -4,17 +4,15 @@
  */
 
 export type {
-  Answer,
-  AnswerRegion,
-  AnswerRegionDef,
   Cache,
+  LoadOptions,
+  Namespace,
+  NamespaceOptions,
+  NamespaceStats,
   NotPromise,
-  ObjectRegion,
-  ObjectRegionDef,
-  RegionDef,
-  RegionStats,
+  Ttl,
 } from "./cache.js";
-export { answerRegion, createCache, objectRegion } from "./cache.js";
+export { createCache } from "./cache.js";
 export type {
   CanonicalEntry,
   CanonicalOptions,
