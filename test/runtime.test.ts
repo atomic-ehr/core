@@ -334,6 +334,103 @@ describe("cache: clear and delete against a load in the air", () => {
   });
 });
 
+describe("cache: review of 43d2da4", () => {
+  test("a load that has landed does not answer for a value that expired since", async () => {
+    let time = 0;
+    const space = createCache({ now: () => time }).namespace<number>("x", {
+      max: 1,
+      ttl: 1,
+    });
+    const first = space.getOrSet("k", () => 1);
+    await Promise.resolve();
+    expect(await space.get("k")).toBe(1);
+    time = 2;
+    expect(await space.getOrSet("k", () => 2)).toBe(2);
+    expect(await first).toBe(1);
+  });
+
+  test("a load that has landed does not answer for a value that was evicted since", async () => {
+    const space = createCache().namespace<number>("x", { max: 1 });
+    const first = space.getOrSet("k", () => 1);
+    await Promise.resolve();
+    await space.set("other", 9); // k goes: max is 1
+    expect(await space.getOrSet("k", () => 2)).toBe(2);
+    expect(await first).toBe(1);
+  });
+
+  test("a load that has landed does not answer for an error that expired since", async () => {
+    let time = 0;
+    const space = createCache({ now: () => time }).namespace<number>("x", {
+      max: 1,
+      errorTtl: 1,
+    });
+    const first = space.getOrSet("k", () => {
+      throw new Error("down");
+    });
+    first.catch(() => {});
+    await Promise.resolve();
+    expect(await space.has("k")).toBe(true);
+    time = 2;
+    expect(await space.getOrSet("k", () => 2)).toBe(2);
+    await expect(first).rejects.toThrow("down");
+  });
+
+  test("a value that is not kept: who waited gets it, who asks after it loads again", async () => {
+    const space = createCache().namespace<number | undefined>("x", { max: 1 });
+    const gate = defer<undefined>();
+    let loaded = 0;
+    const load = () => {
+      loaded++;
+      return gate.promise;
+    };
+    const first = space.getOrSet("k", load);
+    const second = space.getOrSet("k", load);
+    gate.resolve(undefined);
+    expect(await Promise.all([first, second])).toEqual([undefined, undefined]);
+    expect(loaded).toBe(1);
+    await space.getOrSet("k", async () => undefined);
+    expect(space.name).toBe("x");
+  });
+
+  test("a load is out of the air before its value or its error is kept", async () => {
+    const cache = createCache();
+    const seen: number[] = [];
+    const inAir = () => {
+      seen.push(cache.stats()[0]?.inflight ?? -1);
+      return 1000;
+    };
+    const space = cache.namespace<number>("x", {
+      max: 2,
+      ttl: inAir,
+      errorTtl: inAir,
+    });
+    await space.getOrSet("value", async () => 1);
+    await expect(
+      space.getOrSet("error", async () => {
+        throw new Error("down");
+      }),
+    ).rejects.toThrow("down");
+    expect(seen).toEqual([0, 0]);
+    expect(await space.has("value")).toBe(true);
+    expect(await space.has("error")).toBe(true);
+  });
+
+  test("the defaults said out loud are the same options", () => {
+    const cache = createCache();
+    const first = cache.namespace<number>("x", { max: 1 });
+    expect(
+      cache.namespace<number>("x", {
+        max: 1,
+        ttl: Number.POSITIVE_INFINITY,
+        errorTtl: 0,
+      }),
+    ).toBe(first);
+    expect(() => cache.namespace<number>("x", { max: 1, errorTtl: 1 })).toThrow(
+      "other options",
+    );
+  });
+});
+
 describe("cache: namespaces", () => {
   test("two namespaces share no keys; clear of one leaves the other", async () => {
     const cache = createCache();

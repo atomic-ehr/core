@@ -76,6 +76,9 @@ Rules, the same for every namespace:
 - **Nothing is kept by a module.** A cache belongs to a context; two caches share nothing.
 - **A namespace has a name, and the name is its identity.** Taken again with the same options it is the same
   namespace; with other options it is an error. Two namespaces share no keys.
+- **A name is a constant with the prefix of its package** (`fhirschema.schemas`) **and has one type of value**
+  — the cache cannot check the type, the owner must. What changes — a package, a revision — goes into the key,
+  never into the name: `clear` empties a namespace, it does not remove it.
 - **The same key at once is loaded once** — everyone waits for the same value (or the same error). This holds
   from the first line of the loader: a key is in the air before its loader runs.
 - **A value is kept for `ttl`** — milliseconds, or a function of the value. The default is `Infinity`; `0` is

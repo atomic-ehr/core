@@ -84,6 +84,11 @@ export interface Cache {
   /**
    * The namespace of this name. The name is its identity: taken again with the same options
    * it is the same namespace, with other options it is an error.
+   *
+   * A name is a constant with the prefix of the package that owns it (`fhirschema.schemas`),
+   * and has one type of value: the cache cannot check the type, the owner must. What changes
+   * — a package, a revision — goes into the key, never into the name: `clear` empties a
+   * namespace, it does not remove it.
    */
   namespace<V>(
     name: string,
@@ -215,11 +220,13 @@ class Space<V> implements Namespace<V> {
     // the loader — before its first await — meets this flight.
     const inflight = this.inflight;
     inflight.set(key, flight);
+    // Called by the load the moment it has its value, before anything is kept: from then on
+    // the key is what the store says. A flight left in the air a moment longer would answer
+    // for a value that has expired or was evicted since.
     const landed = () => {
       if (inflight.get(key) === flight) inflight.delete(key);
     };
-    flight.promise.then(landed, landed);
-    this.load(key, flight, load, options).then(land, crash);
+    this.load(key, flight, load, options, landed).then(land, crash);
     return flight.promise;
   }
 
@@ -228,11 +235,13 @@ class Space<V> implements Namespace<V> {
     flight: Flight<V>,
     load: () => V | PromiseLike<V>,
     options: LoadOptions<V> | undefined,
+    landed: () => void,
   ): Promise<V> {
     let value: V;
     try {
       value = await load();
     } catch (error) {
+      landed();
       const ttl = this.ttlOf(
         "errorTtl",
         options?.errorTtl ?? this.options.errorTtl ?? 0,
@@ -241,6 +250,7 @@ class Space<V> implements Namespace<V> {
       if (ttl > 0 && !flight.stale) this.keep(key, undefined, error, true, ttl);
       throw error;
     }
+    landed();
     // Not known: given back, asked again next time.
     if (value === undefined) return value;
     const ttl = this.ttlOf("ttl", options?.ttl ?? this.options.ttl, value);
@@ -363,13 +373,17 @@ export function createCache(options?: { now?: () => number }): Cache {
           `cache ${name}: ttl and errorTtl are milliseconds, 0 or more, or a function`,
         );
       }
+      // The defaults said out loud are the defaults: { max } and { max, ttl: Infinity,
+      // errorTtl: 0 } are the same options.
+      const ttl = options.ttl ?? Number.POSITIVE_INFINITY;
+      const errorTtl = options.errorTtl ?? 0;
       const known = spaces.get(name);
       if (known) {
         const taken = known.options;
         if (
           taken.max !== options.max ||
-          !Object.is(taken.ttl, options.ttl) ||
-          !Object.is(taken.errorTtl, options.errorTtl)
+          !Object.is(taken.ttl, ttl) ||
+          !Object.is(taken.errorTtl, errorTtl)
         ) {
           throw new TypeError(
             `cache ${name}: the namespace is already taken with other options`,
@@ -379,7 +393,7 @@ export function createCache(options?: { now?: () => number }): Cache {
       }
       const space = new Space<NotPromise<V>>(
         name,
-        { max: options.max, ttl: options.ttl, errorTtl: options.errorTtl },
+        { max: options.max, ttl, errorTtl },
         now,
       );
       spaces.set(name, space);
