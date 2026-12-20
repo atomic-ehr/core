@@ -1,6 +1,6 @@
 {
   "name": "@atomic-ehr/core",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "description": "The context the Atomic EHR libraries share: ports, cache, system",
   "type": "module",
   "main": "./dist/index.js",
