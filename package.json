@@ -1,6 +1,6 @@
 {
   "name": "@atomic-ehr/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The context the Atomic EHR libraries share: ports, cache, system",
   "type": "module",
   "main": "./dist/index.js",
@@ -25,8 +25,9 @@
     "typecheck": "bunx tsc --noEmit",
     "build": "tsup",
     "prepublishOnly": "bun run build",
-    "check": "biome check --write",
-    "lint": "biome check src/runtime test/runtime.test.ts test/extensions.test.ts"
+    "check": "biome check --write src test",
+    "lint": "biome check src test",
+    "lint:ci": "biome ci src test"
   },
   "repository": {
     "type": "git",

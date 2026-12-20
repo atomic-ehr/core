@@ -146,6 +146,6 @@ called during the run gets its resolver and its errors without closures.
 
 ## The root entry
 
-`@atomic-ehr/core` (the root) still exports the service interfaces (`AtomicContext`, `AtomicService`,
-`Validator`, …), hooks and plugins. Its `*Extensions` are now interfaces, so declaration merging works. The
-runtime is not re-exported from the root: both have a `Terminology` and a `Validator`.
+`@atomic-ehr/core` and `@atomic-ehr/core/runtime` are the same entry. The service interfaces
+(`AtomicContext`, `AtomicService`, …), `AtomicSystem`, hooks, plugins and the resource type system of 0.0.x
+are gone in 0.2.0: nothing used them.

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+**Breaking.** What 0.0.x exported from the root is removed: the service interfaces (`AtomicContext`,
+`AtomicService`, `Validator`, `Terminology`, `FHIRPathEvaluator`, `CanonicalManager`, `ResourceRepository`,
+`Audit`, `Logger`, …), `AtomicSystem`, `createAtomicPlugin`, hooks, plugins and the resource type system
+(`ResourceSchema`, the FHIR R4 preset). No package used them. The root entry is now the runtime:
+`@atomic-ehr/core` and `@atomic-ehr/core/runtime` export the same.
+
+Release: one workflow, as in fhir-canonical-manager — a canary on a push to `main`, a release on a tag
+`v*`, published by npm trusted publishing (no token in the repository); CI runs lint, tests and typecheck.
+
 ## 0.1.0
 
 A new entry, `@atomic-ehr/core/runtime`: what fhir-canonical-manager, fhirschema and fhirpath share, so
