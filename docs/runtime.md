@@ -146,6 +146,8 @@ called during the run gets its resolver and its errors without closures.
 
 ## The root entry
 
+Code written against 0.0.x – 0.1.0: [migrating.md](./migrating.md).
+
 `@atomic-ehr/core` and `@atomic-ehr/core/runtime` are the same entry. The service interfaces
 (`AtomicContext`, `AtomicService`, …), `AtomicSystem`, hooks, plugins and the resource type system of 0.0.x
 are gone in 0.2.0: nothing used them.

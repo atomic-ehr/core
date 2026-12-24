@@ -1,5 +1,13 @@
 # Changelog
 
+Moving code from an older version: [docs/migrating.md](docs/migrating.md).
+
+## Unreleased
+
+- `docs/migrating.md`: how to move code written against 0.0.x – 0.1.0 (services, `AtomicContext`,
+  `AtomicSystem`, hooks, declaration merging) to the runtime — steps, `Ctx<…>`, a port of your own,
+  `derive`, the cache. Its examples are compiled with the tests (`test/types/migration.types.ts`).
+
 ## 0.2.0
 
 **Breaking.** What 0.0.x exported from the root is removed: the service interfaces (`AtomicContext`,

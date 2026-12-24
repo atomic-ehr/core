@@ -25,6 +25,8 @@ const { ctx, destroy } = await system()
 const run = derive(ctx, { run: { failures: [] } });
 ```
 
+Moving code from 0.0.x – 0.1.0 (`AtomicContext`, `AtomicSystem`, hooks): [docs/migrating.md](docs/migrating.md).
+
 ## Installation
 
 ```bash
